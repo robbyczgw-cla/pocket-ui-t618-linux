@@ -1,0 +1,47 @@
+# Third-Party Credits and Provenance
+
+This document records the upstream sources and provenance for every part of the pocket-ui OS Linux kernel for the Anbernic RG Rotate (Unisoc T618 / UMS512). The kernel on the pre-alpha card is beebono's ROCKNIX T618 kernel, built exactly as in beebono's ROCKNIX release `beta-20260818`, with one pocket-ui addition: the device tree overlay in `dts/`.
+
+Each patch in `patches/` keeps its original `From:` author and carries one `Origin:` trailer stating whether it is **ours**, **derived**, or **ported**, along with the source repository and commit. All 11 patches here are **ported** and applied byte for byte as in beebono's build; the only addition is a mail header with the `Origin:` trailer in front of or inside each file. `scripts/check-origins.py` verifies that every trailer matches its row in the table below.
+
+## Upstream and Community Sources
+
+| Project / Repository | What this kernel uses from it | License | URL |
+| :--- | :--- | :--- | :--- |
+| **`beebono/linux-mainline-sprd`** | Kernel tree: Linux 7.1.0-rc1 with Unisoc UMS512 (T618) support and the RG Rotate device tree, commit `464b3e7bf45bb300e190339977abba36c8078e1f`. Downloaded by `scripts/build.sh` rather than copied into this repository; full authorship is in its git history. | GPL-2.0 (with Linux-syscall-note) | https://github.com/beebono/linux-mainline-sprd |
+| **`beebono/distribution`** (branch `rg-rotate`, release `beta-20260818`, commit `5b15a0c695f795e4dbf347ea246d8cbd31bf8769`) | Kernel configuration (`configs/rgrotate_defconfig`, matching the config built into the shipped `KERNEL`), T618 device patches `0009`-`0011`, the build recipe followed by `scripts/build.sh` (ROCKNIX's `linux` and `mali-bifrost` packages), and the initramfs built into `KERNEL`. | GPL-2.0 (build system); component licenses for packages | https://github.com/beebono/distribution |
+| **`ROCKNIX/distribution`** | Kernel patches `0001`-`0008` from ROCKNIX's `linux` package (`packages/linux/patches/mainline` and `7.0`), as carried in beebono's fork. | GPL-2.0 | https://github.com/ROCKNIX/distribution |
+| **`beebono/mali_kbase`** | Arm Mali Bifrost GPU kernel driver r54p2, commit `3248d9d67ca16376e094bb73a0e1e54b153fc8a7`, built as `mali_kbase.ko`. Downloaded by `scripts/build.sh`. | GPL-2.0 (`product/kernel/license.txt`) | https://github.com/beebono/mali_kbase |
+| **wireless-regdb** `2026.05.30` | `regulatory.db` and `regulatory.db.p7s`, built into `KERNEL` via `CONFIG_EXTRA_FIRMWARE`. Downloaded by `scripts/build.sh`. | ISC-style (`LICENSE` in the tarball) | https://git.kernel.org/pub/scm/linux/kernel/git/sforshee/wireless-regdb.git |
+| **GNU Binutils 2.47**, **GCC 15.2.0** | Cross toolchain (`scripts/build-toolchain.sh`); not part of any shipped file. | GPL-3.0 | https://www.gnu.org/software/binutils/ and https://gcc.gnu.org/ |
+
+## Initramfs Built Into KERNEL
+
+The shipped `KERNEL` embeds ROCKNIX's initramfs (`init`, BusyBox, parts of the GNU C library, util-linux, e2fsprogs, dosfstools, avfs with libfuse, console fonts, and ROCKNIX's boot splash), built by beebono's ROCKNIX build. It is not stored in this repository. Its recipes and scripts live in `beebono/distribution` at the commit above, and the source for every included package is in the card's source bundle alongside the image download. `scripts/build.sh` takes it as an input (`--initramfs-from KERNEL` extracts it from a shipped `KERNEL`).
+
+## Our Files and Build Helpers
+
+- `dts/rgrotate-joypad-pulls.dtso` (`Copyright (c) 2026 Robby Czesany`, `GPL-2.0 OR MIT`): gives every RG Rotate gamepad button pin the pull-up configuration stock Android uses. Without it, D-pad LEFT, D-pad RIGHT, A, X, and SELECT have no pull-up, and pressing LEFT causes RIGHT to fire for 40 to 70 ms. Register values match beebono's dump of the stock Android pin configuration in `beebono/rg-rotate-linux` (`docs/dvfs-working-regmaps/stock_pinconf_pins.txt`).
+- `scripts/build.sh`, `scripts/build-toolchain.sh`, `scripts/extract-initramfs.py`, `scripts/lzop-fixed-mtime.py`, and `scripts/check-origins.py` (`Copyright (c) 2026 Robby Czesany`, `GPL-2.0-only`).
+- `mali/Makefile` (`Copyright (C) 2023 JELOS`, `GPL-2.0`): unchanged top-level Makefile from ROCKNIX's `mali-bifrost` package (`projects/ROCKNIX/packages/linux-drivers/mali-bifrost/sources/Makefile` in `beebono/distribution` at the commit above), which ROCKNIX copies into the `mali_kbase` tree.
+- `expected/card.sha256`: SHA-256 checksums of the shipped card files that `scripts/build.sh` rebuilds.
+
+## Per-Patch Origin and License Table
+
+All 11 patches in `patches/series` apply in order with `patch -p1` on top of `beebono/linux-mainline-sprd` `464b3e7b`, matching the order in beebono's ROCKNIX build (`mainline/`, then `7.0/`, then `devices/T618/patches/linux/`).
+
+| Patch | Subject | Origin | Source / Reference | Author | License |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `0001` | input: add input-polldev driver | **ported** | beebono/distribution @ 5b15a0c695f7 (`packages/linux/patches/mainline/0002`, added in ROCKNIX/distribution 9f1fab30f6bb) | brooksytech | GPL-2.0 |
+| `0002` | pwm: add pwm_set_period | **ported** | beebono/distribution @ 5b15a0c695f7 (`packages/linux/patches/mainline/0003`, added in ROCKNIX/distribution 9f1fab30f6bb) | brooksytech | GPL-2.0 |
+| `0003` | input: adc-keys: redirect keycode 316 to rocknix-joypad | **ported** | beebono/distribution @ 5b15a0c695f7 (`packages/linux/patches/mainline/0004`, added in ROCKNIX/distribution 9f1fab30f6bb) | spycat88 | GPL-2.0 |
+| `0004` | Bluetooth: btrtl: Add the support for RTL8733BU | **ported** | beebono/distribution @ 5b15a0c695f7 (`packages/linux/patches/mainline/0005`, added in ROCKNIX/distribution 9f1fab30f6bb) | spycat88 | GPL-2.0 |
+| `0005` | hid-playstation: expose DualSense Edge Fn and back paddles | **ported** | beebono/distribution @ 5b15a0c695f7 (`packages/linux/patches/mainline/0006`, added in ROCKNIX/distribution ae737a981ed3) | Anze | GPL-2.0 |
+| `0006` | drm/msm/dpu: hardware resource cleanup on mode changes (7 patches in one file) | **ported** | beebono/distribution @ 5b15a0c695f7 (`packages/linux/patches/7.0/0010`, added in ROCKNIX/distribution c40c72ac4220) | JS Deck | GPL-2.0 |
+| `0007` | init: initramfs: silence the unpack warning | **ported** | beebono/distribution @ 5b15a0c695f7 (`packages/linux/patches/7.0/9998`, added in ROCKNIX/distribution a5970d2e6240) | ROCKNIX (commit author `rocknix`) | GPL-2.0 |
+| `0008` | tools: perf: fix the Rust build error on Linux 7.0 | **ported** | beebono/distribution @ 5b15a0c695f7 (`packages/linux/patches/7.0/9999`, added in ROCKNIX/distribution 58201c794ebd) | ROCKNIX (commit author `rocknix`) | GPL-2.0 |
+| `0009` | Input: goodix: do not load the config from disk | **ported** | beebono/distribution @ 5b15a0c695f7 (`devices/T618/patches/linux/000`, added in beebono/distribution 0da29299963a) | Noxwell (beebono) | GPL-2.0 |
+| `0010` | power: supply: sc27xx_fuel_gauge: name the supply "battery" | **ported** | beebono/distribution @ 5b15a0c695f7 (`devices/T618/patches/linux/001`, added in beebono/distribution 0da29299963a) | Noxwell (beebono) | GPL-2.0 |
+| `0011` | arm64: dts: sprd: ums512-rg-rotate: LED colour and function names | **ported** | beebono/distribution @ 5b15a0c695f7 (`devices/T618/patches/linux/002`, added in beebono/distribution 0da29299963a) | Noxwell (beebono) | GPL-2.0 |
+
+Paths in the Source / Reference column are relative to `projects/ROCKNIX/` in `beebono/distribution`. Patch `0006` touches the Qualcomm `drm/msm` driver, which this configuration does not build; it is kept here because beebono's build applies it.
