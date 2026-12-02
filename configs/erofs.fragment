@@ -1,0 +1,7 @@
+# erofs.ko for the RG Rotate card (pocket-ui OS alpha). beebono's 7.1 config has no EROFS, but the handheld's stock Android
+# keeps its vendor partition (inside super) as EROFS, and the card's first start reads the Wi-Fi/Bluetooth settings files from it.
+# scripts/build.sh builds only this module with these options, after the card's own build (rgrotate_defconfig is not changed,
+# so KERNEL stays byte for byte the card's), and puts it in modules/7.1.0-rc1/kernel/fs/erofs/.
+CONFIG_EROFS_FS=m
+# CONFIG_EROFS_FS_ZIP_LZMA is not set
+# CONFIG_XZ_DEC_MICROLZMA is not set

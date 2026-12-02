@@ -6,7 +6,8 @@
 # result with what the card ships (expected/card.sha256):
 #   KERNEL                      arm64 Image with ROCKNIX's initramfs built in
 #   ums512-rg-rotate.dtb        the card's device tree (beebono's tree + dts/rgrotate-joypad-pulls.dtso)
-#   modules/7.1.0-rc1/          all in-tree modules and mali_kbase.ko, stripped as ROCKNIX ships them
+#   modules/7.1.0-rc1/          all in-tree modules and mali_kbase.ko, stripped as ROCKNIX ships them, and erofs.ko
+#                               (configs/erofs.fragment, the one module the card adds to beebono's)
 #
 # Usage: scripts/build.sh --initramfs FILE.cpio | --initramfs-from KERNEL   [options]
 #   --initramfs FILE.cpio    the initramfs to build in (newc cpio, uncompressed)
@@ -155,6 +156,25 @@ mkdir -p "$WORK/mod/lib/modules/$KREL/mali-bifrost"
 cp "$M/product/kernel/drivers/gpu/arm/midgard/mali_kbase.ko" "$WORK/mod/lib/modules/$KREL/mali-bifrost/"
 find "$WORK/mod/lib/modules/$KREL" -name '*.ko' -exec aarch64-rocknix-linux-gnu-strip --strip-debug {} +
 mv "$WORK/mod/lib/modules/$KREL" "$OUT/modules/"
+# erofs.ko (configs/erofs.fragment): the one module the card carries beyond beebono's config. Built after everything above with
+# only the fragment's options added (olddefconfig must change nothing else), then the config is put back.
+echo "building erofs.ko (configs/erofs.fragment)"
+cp "$S/.config" "$WORK/config.card"
+while read -r l; do
+  case $l in
+    CONFIG_*=m) "$S/scripts/config" --file "$S/.config" --module "${l%%=*}" ;;
+    "# CONFIG_"*" is not set") n=${l#\# }; "$S/scripts/config" --file "$S/.config" --disable "${n%% *}" ;;
+  esac
+done < "$REPO/configs/erofs.fragment"
+"${MK[@]}" -C "$S" olddefconfig > "$WORK/make-erofs.log" 2>&1 || die "erofs: olddefconfig failed"
+other=$(diff <(grep -v -E '^(# )?CONFIG_(EROFS_|XZ_DEC_MICROLZMA)' "$WORK/config.card") <(grep -v -E '^(# )?CONFIG_(EROFS_|XZ_DEC_MICROLZMA)' "$S/.config") | grep -c '^[<>]' || true)
+[ "$other" = 0 ] || die "erofs: olddefconfig changed $other lines outside EROFS"
+"${MK[@]}" -C "$S" modules_prepare >> "$WORK/make-erofs.log" 2>&1 && "${MK[@]}" -C "$S" M=fs/erofs modules >> "$WORK/make-erofs.log" 2>&1 ||
+  { tail -40 "$WORK/make-erofs.log"; die "erofs build failed (log: $WORK/make-erofs.log)"; }
+mkdir -p "$OUT/modules/$KREL/kernel/fs/erofs"
+cp "$S/fs/erofs/erofs.ko" "$OUT/modules/$KREL/kernel/fs/erofs/erofs.ko"
+aarch64-rocknix-linux-gnu-strip --strip-debug "$OUT/modules/$KREL/kernel/fs/erofs/erofs.ko"
+cp "$WORK/config.card" "$S/.config"
 # modules.order is made by modules_install in Kbuild order; ROCKNIX's SYSTEM has its own (packaging
 # order, with mali_kbase), so it is left out, like the depmod index files ROCKNIX makes for SYSTEM.
 rm -f "$OUT/modules/$KREL/modules.order"

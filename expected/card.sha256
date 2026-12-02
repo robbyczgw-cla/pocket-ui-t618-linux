@@ -102,6 +102,7 @@ d3161d51c815149d0a4425ed7dd2cbc81f0b84980ca07b4b9e39da382771df39  modules/7.1.0-
 a5521bd33c5ddc4567dfe40746b9f061eb3d7bacf64805ed8df1bf0fd54ba1b3  modules/7.1.0-rc1/kernel/drivers/usb/serial/sierra.ko
 a44a132a310c5fe3546f7e32402244d0e604ebcc65f4e929cd68a5cdef15173c  modules/7.1.0-rc1/kernel/drivers/usb/serial/usb_wwan.ko
 19aceacf63a440ca54407fa855b0eb956478fc860204ce328ca18a6b562d7053  modules/7.1.0-rc1/kernel/drivers/usb/serial/usbserial.ko
+58e5d8854304b2a36b926987ee71d655d298788db701064081ac33bafc1180af  modules/7.1.0-rc1/kernel/fs/erofs/erofs.ko
 652e1d0f5ad219eb664b184665642a7aded6f03b051bc5ce2487aacd20b83d6e  modules/7.1.0-rc1/kernel/fs/nfsd/nfsd.ko
 e378b98b1c86cd9bd869cd6a218978f8c23a486a164cd763409d79d4f6ee6ee4  modules/7.1.0-rc1/kernel/fs/ntfs/ntfs.ko
 b1e1d8c60bbc8d20c9b979482dabc5e9a470ff73d792d5526218168c91e6b500  modules/7.1.0-rc1/kernel/fs/ntfs3/ntfs3.ko
