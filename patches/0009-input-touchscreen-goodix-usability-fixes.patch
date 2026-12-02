@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Noxwell <beebono@yahoo.com>
+Date: Mon, 27 Jul 2026 04:15:20 +0000
+Subject: [PATCH] Input: goodix: do not load the config from disk (avoids a ~60 s wait)
+
+Applied unchanged from beebono/distribution (file 000-input-touchscreen-goodix-usability-fixes.patch). The diff below is that file
+byte for byte; this header (author and date of the commit that added it)
+was written for this patch series.
+
+Origin: ported (beebono/distribution @ 5b15a0c695f7, projects/ROCKNIX/devices/T618/patches/linux/000-input-touchscreen-goodix-usability-fixes.patch; added in beebono/distribution 0da29299963a)
+---
+--- a/drivers/input/touchscreen/goodix.c
++++ b/drivers/input/touchscreen/goodix.c
+@@ -1021,7 +1021,8 @@
+ 	default:
+ 		if (ts->gpiod_int && ts->gpiod_rst) {
+ 			ts->reset_controller_at_probe = true;
+-			ts->load_cfg_from_disk = true;
++			// Disabled to prevent ~60s timeout wait
++			// ts->load_cfg_from_disk = true;
+ 			ts->irq_pin_access_method = IRQ_PIN_ACCESS_GPIO;
+ 		}
+ 	}

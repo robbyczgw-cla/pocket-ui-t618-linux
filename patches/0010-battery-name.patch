@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Noxwell <beebono@yahoo.com>
+Date: Mon, 27 Jul 2026 04:15:20 +0000
+Subject: [PATCH] power: supply: sc27xx_fuel_gauge: name the supply "battery"
+
+Applied unchanged from beebono/distribution (file 001-battery-name.patch). The diff below is that file
+byte for byte; this header (author and date of the commit that added it)
+was written for this patch series.
+
+Origin: ported (beebono/distribution @ 5b15a0c695f7, projects/ROCKNIX/devices/T618/patches/linux/001-battery-name.patch; added in beebono/distribution 0da29299963a)
+---
+diff -rupN linux.orig/drivers/power/supply/sc27xx_fuel_gauge.c linux/drivers/power/supply/sc27xx_fuel_gauge.c
+--- linux.orig/drivers/power/supply/sc27xx_fuel_gauge.c
++++ linux/drivers/power/supply/sc27xx_fuel_gauge.c
+@@ -891,7 +891,7 @@ static enum power_supply_property sc27xx
+ };
+
+ static const struct power_supply_desc sc27xx_fgu_desc = {
+-	.name			= "sc27xx-fgu",
++	.name			= "battery",
+ 	.type			= POWER_SUPPLY_TYPE_BATTERY,
+ 	.properties		= sc27xx_fgu_props,
+ 	.num_properties		= ARRAY_SIZE(sc27xx_fgu_props),

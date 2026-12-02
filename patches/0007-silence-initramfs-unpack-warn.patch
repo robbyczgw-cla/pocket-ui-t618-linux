@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rocknix <macebrooks@gmail.com>
+Date: Tue, 28 Jul 2026 21:31:31 +0000
+Subject: [PATCH] init: initramfs: silence the unpack warning
+
+Applied unchanged from ROCKNIX/distribution (file 9998-silence-initramfs-unpack-warn.patch). The diff below is that file
+byte for byte; this header (author and date of the commit that added it)
+was written for this patch series.
+
+Origin: ported (beebono/distribution @ 5b15a0c695f7, projects/ROCKNIX/packages/linux/patches/7.0/9998-silence-initramfs-unpack-warn.patch; added in ROCKNIX/distribution a5970d2e6240)
+---
+diff -rupbN linux.orig/init/initramfs.c linux/init/initramfs.c
+--- linux.orig/init/initramfs.c	2026-07-28 15:53:35.261634269 +0000
++++ linux/init/initramfs.c	2026-07-28 15:56:55.329082848 +0000
+@@ -728,7 +728,7 @@ static void __init do_populate_rootfs(vo
+ #ifdef CONFIG_BLK_DEV_RAM
+ 		populate_initrd_image(err);
+ #else
+-		printk(KERN_EMERG "Initramfs unpacking failed: %s\n", err);
++		printk(KERN_DEBUG "Initramfs unpacking failed: %s\n", err);
+ #endif
+ 	}
+ 

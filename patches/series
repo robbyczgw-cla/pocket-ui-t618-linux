@@ -1,0 +1,11 @@
+0001-input-add-input-polldev-driver.patch
+0002-pwm-add-pwm_set_period.patch
+0003-input-adc-keys-redirect-keycode-316-to-rocknix-joypa.patch
+0004-Bluetooth-btrtl-Add-the-support-for-RTL8733BU.patch
+0005-hid-playstation-expose-DualSense-Edge-Fn-and-back-paddles.patch
+0006-msm-resource-cleanup.patch
+0007-silence-initramfs-unpack-warn.patch
+0008-fix-rust-build-error.patch
+0009-input-touchscreen-goodix-usability-fixes.patch
+0010-battery-name.patch
+0011-rg-rotate-led-names.patch
