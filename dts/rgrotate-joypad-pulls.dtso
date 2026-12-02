@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/*
+ * RG Rotate: give every pad key the pad config stock Android has.
+ *
+ * The U-Boot in the ROCKNIX T618 chain applies Unisoc's reference board
+ * pinmap (UMS512_1_IRD_A, 2019); the kernel DT pulls up 9 pads, 8 of them
+ * keys, and U-Boot two more (B, MODE). DPAD-LEFT (ap_gpio 97, pad
+ * MEMS_MIC_DATA1), DPAD-RIGHT (86, GPIO86), A (116, GPIO116), X (88,
+ * GPIO88) and SELECT (55, SPI2_CLK) have no pull-up at all and are sleep
+ * OUTPUTS (SLP_OE); START (87, GPIO87) has only a sleep pull-up. Stock Android: every key pad MISC reg
+ * = 0x8208a (20k pull-up, sleep input + sleep pull-up, AP sleep), LEFT
+ * 0x82082 (no sleep pull-up). This overlay reproduces exactly that.
+ *
+ * pinctrl-0 order matters: the sleep "clear" node runs before the sleep
+ * pull-up node.
+ */
+/dts-v1/;
+/plugin/;
+
+&{/soc/bus@32000000/pinctrl@450000} {
+	rgr_keys_func: rgr-keys-func {
+		pins = "UMS512_RFSDA0", "UMS512_RFSCK0", "UMS512_RFSEN0",
+		       "UMS512_RFSEN1", "UMS512_RFCTL6", "UMS512_RFCTL7",
+		       "UMS512_IIS3DO", "UMS512_KEYIN1", "UMS512_KEYIN2",
+		       "UMS512_GPIO86", "UMS512_MEMS_MIC_DATA1",
+		       "UMS512_GPIO116", "UMS512_IIS3DI", "UMS512_GPIO88",
+		       "UMS512_SPI2_CLK", "UMS512_GPIO87", "UMS512_KEYIN0";
+		function = "func4";
+	};
+
+	rgr_keys_misc: rgr-keys-misc {
+		pins = "UMS512_RFSDA0_MISC", "UMS512_RFSCK0_MISC",
+		       "UMS512_RFSEN0_MISC", "UMS512_RFSEN1_MISC",
+		       "UMS512_RFCTL6_MISC", "UMS512_RFCTL7_MISC",
+		       "UMS512_IIS3DO_MISC", "UMS512_KEYIN1_MISC",
+		       "UMS512_KEYIN2_MISC", "UMS512_GPIO86_MISC",
+		       "UMS512_MEMS_MIC_DATA1_MISC", "UMS512_GPIO116_MISC",
+		       "UMS512_IIS3DI_MISC", "UMS512_GPIO88_MISC",
+		       "UMS512_SPI2_CLK_MISC", "UMS512_GPIO87_MISC",
+		       "UMS512_KEYIN0_MISC";
+		input-enable;
+		bias-pull-up = <20000>;
+	};
+
+	/* sleep: AP sleep only, input, no output, no pulls (all 17) */
+	rgr_keys_slp: rgr-keys-slp {
+		pins = "UMS512_RFSDA0_MISC", "UMS512_RFSCK0_MISC",
+		       "UMS512_RFSEN0_MISC", "UMS512_RFSEN1_MISC",
+		       "UMS512_RFCTL6_MISC", "UMS512_RFCTL7_MISC",
+		       "UMS512_IIS3DO_MISC", "UMS512_KEYIN1_MISC",
+		       "UMS512_KEYIN2_MISC", "UMS512_GPIO86_MISC",
+		       "UMS512_MEMS_MIC_DATA1_MISC", "UMS512_GPIO116_MISC",
+		       "UMS512_IIS3DI_MISC", "UMS512_GPIO88_MISC",
+		       "UMS512_SPI2_CLK_MISC", "UMS512_GPIO87_MISC",
+		       "UMS512_KEYIN0_MISC";
+		sleep-hardware-state;
+		sprd,sleep-mode = <1>;	/* AP_SLEEP */
+		input-enable;
+		output-disable;
+		bias-disable;
+	};
+
+	/* sleep pull-up for all but LEFT (stock leaves LEFT without one) */
+	rgr_keys_slp_pu: rgr-keys-slp-pu {
+		pins = "UMS512_RFSDA0_MISC", "UMS512_RFSCK0_MISC",
+		       "UMS512_RFSEN0_MISC", "UMS512_RFSEN1_MISC",
+		       "UMS512_RFCTL6_MISC", "UMS512_RFCTL7_MISC",
+		       "UMS512_IIS3DO_MISC", "UMS512_KEYIN1_MISC",
+		       "UMS512_KEYIN2_MISC", "UMS512_GPIO86_MISC",
+		       "UMS512_GPIO116_MISC", "UMS512_IIS3DI_MISC",
+		       "UMS512_GPIO88_MISC", "UMS512_SPI2_CLK_MISC",
+		       "UMS512_GPIO87_MISC", "UMS512_KEYIN0_MISC";
+		sleep-hardware-state;
+		bias-pull-up;
+	};
+};
+
+&{/gpio-keys-gamepad} {
+	pinctrl-names = "default";
+	pinctrl-0 = <&rgr_keys_func &rgr_keys_misc &rgr_keys_slp &rgr_keys_slp_pu>;
+};
