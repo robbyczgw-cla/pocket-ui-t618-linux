@@ -74,7 +74,7 @@ Full sources for everything in the initramfs are included in the card's source b
 ./scripts/build.sh --initramfs-from /path/to/KERNEL
 ```
 
-To make `mali_kbase.ko` byte-identical as well, build in the same directory path ROCKNIX's CI used (that path is embedded in the module). The easiest way is with a container, matching our own verification:
+To make `mali_kbase.ko` and `erofs.ko` byte-identical as well, build in the same directory path ROCKNIX's CI used (that path is embedded in both modules). The easiest way is with a container, matching our own verification:
 
 ```sh
 docker run --rm -v "$PWD":/src -v /path/to/KERNEL:/in/KERNEL:ro \
