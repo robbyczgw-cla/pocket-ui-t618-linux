@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robby Czesany <239660374+robbyczgw-cla@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 23:35:26 +0100
+Subject: [PATCH] wifi: sc23xx: sdio: run the data TX thread at nice -20 like
+ the vendor
+
+The data TX thread (sc23xx-tx) sends every frame, including the pure
+TCP ACKs that clock a download. It ran at nice 0 (SCHED_OTHER), so ACKs
+could wait behind ordinary tasks while the sender's window drained.
+The vendor's TX thread sets nice -20 (Unisoc 5.4 sprd_wlan_combo
+sc2355/tx.c sc2355_tx_thread()).
+
+Same effect at runtime for a test: renice -n -20 -p $(pidof sc23xx-tx).
+
+
+Origin: ours (pocket-ui RG556 Wi-Fi set C: TX thread at nice -20)
+Signed-off-by: Robby Czesany <239660374+robbyczgw-cla@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/net/wireless/unisoc/sdio.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/drivers/net/wireless/unisoc/sdio.c b/drivers/net/wireless/unisoc/sdio.c
+index 917c97ce8..1a7c2f00b 100644
+--- a/drivers/net/wireless/unisoc/sdio.c
++++ b/drivers/net/wireless/unisoc/sdio.c
+@@ -249,6 +249,12 @@ static int sc23xx_sdio_data_tx_thread(void *data)
+ 	 * no lock or wake source is held across them.
+ 	 */
+ 	set_freezable();
++	/*
++	 * Every TCP ACK of a download leaves through this thread; at nice 0 it
++	 * queues behind ordinary tasks. The vendor TX thread runs at -20
++	 * (sc2355 tx.c sc2355_tx_thread()).
++	 */
++	set_user_nice(current, -20);
+ 
+ 	while (!kthread_should_stop()) {
+ 		/*

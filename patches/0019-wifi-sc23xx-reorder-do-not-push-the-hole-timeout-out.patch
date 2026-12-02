@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robby Czesany <239660374+robbyczgw-cla@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 23:35:24 +0100
+Subject: [PATCH] wifi: sc23xx: reorder: do not push the hole timeout out on
+ every frame
+
+A frame buffered behind a hole re-armed the reorder timer to now +
+100 ms. While later frames keep arriving, a hole that is never filled
+was then only released when the window overflowed, holding up to a
+whole window of in-order data behind it.
+
+Start the timer only when it is not already pending; in-order delivery
+(the window moved) still restarts it. This bounds a hole to one
+timeout, as in the vendor driver (sc2355 reorder.c: mod_timer only if
+!timer_pending() or win_start changed) and in mac80211 (per-frame age,
+HT_RX_REORDER_BUF_TIMEOUT).
+
+A new hole still gets a full timeout: the reorder data counts the frames
+held in the buffer, and the first held frame (or a window a far-ahead
+frame just pushed forward) re-arms the timer even if one is pending from
+earlier in-order traffic, which could otherwise fire a moment after the
+hole formed and drop the missing frame as old when it arrives
+(review finding on the first version).
+
+
+Origin: ours (pocket-ui RG556 Wi-Fi set C: reorder hole timeout)
+Signed-off-by: Robby Czesany <239660374+robbyczgw-cla@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/net/wireless/unisoc/reorder.c | 22 +++++++++++++++++++++-
+ drivers/net/wireless/unisoc/sc23xx.h  |  1 +
+ 2 files changed, 22 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/wireless/unisoc/reorder.c b/drivers/net/wireless/unisoc/reorder.c
+index 532a4c5bd..23e041522 100644
+--- a/drivers/net/wireless/unisoc/reorder.c
++++ b/drivers/net/wireless/unisoc/reorder.c
+@@ -42,6 +42,8 @@ static void reorder_buf_advance(struct sc23xx_reorder_data *r,
+ 		while (!list_empty(head)) {
+ 			skb = list_first_entry(head, struct sk_buff, list);
+ 			skb_list_del_init(skb);
++			if (r->held)
++				r->held--;
+ 			if (last_msdu) {
+ 				wiphy_dbg(r->sdev->wiphy,
+ 					  "dropping duplicate frame 0x%03x\n",
+@@ -64,6 +66,7 @@ static void reorder_insert(struct sc23xx_reorder_data *r, struct sk_buff *skb,
+ 			   u16 seq_num, bool last_msdu,
+ 			   struct sk_buff_head *deliver)
+ {
++	bool moved = false;
+ 	u16 offset;
+ 
+ 	if (r->seq_start == SC23XX_SEQ_INVALID) {
+@@ -93,6 +96,7 @@ static void reorder_insert(struct sc23xx_reorder_data *r, struct sk_buff *skb,
+ 	if (offset >= r->win_size) {
+ 		reorder_buf_advance(r, offset - r->win_size + 1, true, deliver);
+ 		offset = r->win_size - 1;
++		moved = true;
+ 	}
+ 
+ 	if (seq_num == r->seq_start) {
+@@ -105,6 +109,7 @@ static void reorder_insert(struct sc23xx_reorder_data *r, struct sk_buff *skb,
+ 
+ 		INIT_LIST_HEAD(&skb->list);
+ 		list_add_tail(&skb->list, &r->buf[idx]);
++		r->held++;
+ 
+ 		/*
+ 		 * A buffered frame is a hole waiting to be filled. The timer is
+@@ -114,8 +119,21 @@ static void reorder_insert(struct sc23xx_reorder_data *r, struct sk_buff *skb,
+ 		 * pending (e.g. right after the first frame, which delivers but
+ 		 * never armed a timer) strands the buffer forever -> silent RX
+ 		 * wedge, no "frames lost", zero throughput.
++		 *
++		 * Only start it, don't push it out: re-arming on every buffered
++		 * frame kept a hole that never fills alive for as long as later
++		 * frames trickle in (until the window overflows). The vendor
++		 * arms it only when it is not pending or the window moved
++		 * (sc2355 reorder.c), mac80211 ages each held frame; both bound
++		 * the wait to one timeout. In-order delivery above restarts it.
++		 *
++		 * A new hole (first held frame) or a window that a far-ahead
++		 * frame just pushed forward gets a fresh deadline, though: a
++		 * timer still pending from earlier in-order traffic must not
++		 * release a hole that formed a moment before it fires.
+ 		 */
+-		mod_timer(&r->timer, jiffies + SC23XX_BA_TIMEOUT);
++		if (r->held == 1 || moved || !timer_pending(&r->timer))
++			mod_timer(&r->timer, jiffies + SC23XX_BA_TIMEOUT);
+ 	}
+ }
+ 
+@@ -306,6 +324,7 @@ void sc23xx_rx_addba_req(struct sc23xx_dev *sdev, u8 sta_lut_idx, u8 tid,
+ 		 * after this handler is finished.
+ 		 */
+ 		r->seq_start = SC23XX_SEQ_INVALID;
++		r->held = 0;
+ 		r->win_size = win_size;
+ 		r->sdev = sdev;
+ 
+@@ -337,6 +356,7 @@ void sc23xx_rx_delba_req(struct sc23xx_dev *sdev, u8 sta_lut_idx, u8 tid)
+ 	sta = &sdev->sta[sta_lut_idx - SC23XX_STA_IDX_MIN];
+ 	kfree(sta->r[tid].buf);
+ 	sta->r[tid].buf = NULL;
++	sta->r[tid].held = 0;
+ 	timer_shutdown(&sta->r[tid].timer);
+ 	spin_unlock_irq(&sdev->sta_lock);
+ }
+diff --git a/drivers/net/wireless/unisoc/sc23xx.h b/drivers/net/wireless/unisoc/sc23xx.h
+index ef4e09618..85c641e7a 100644
+--- a/drivers/net/wireless/unisoc/sc23xx.h
++++ b/drivers/net/wireless/unisoc/sc23xx.h
+@@ -85,6 +85,7 @@ struct sc23xx_reorder_data {
+ 	u16 seq_start;
+ 	u16 seq_last;
+ 	u16 buf_pos;
++	u16 held;	/* frames waiting in buf behind a hole */
+ 	struct list_head *buf;
+ };
+ 

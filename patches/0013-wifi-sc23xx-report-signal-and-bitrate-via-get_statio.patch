@@ -1,0 +1,321 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robby Czesany <239660374+robbyczgw-cla@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 22:58:00 +0100
+Subject: [PATCH] wifi: sc23xx: report signal and bitrate via get_station
+
+Without .get_station/.dump_station userspace sees no signal, no TX/RX
+bitrate and no channel width: "iw dev wlan0 link" stops after the
+frequency, "station dump" is empty and NetworkManager/iwd/pocket-ui have
+no signal level for the connected network. On the RG556 that also hides
+whether a slow link is the radio (weak signal, 20 MHz, low MCS) or the
+driver.
+
+Ask the firmware with CMD_GET_STATION (0x10, no payload). The response
+carries the TX rate, signal (dBm), noise, TX failures and the RX rate;
+the rate descriptors use the firmware's bit layout (bit 0 HT MCS,
+bit 1 VHT MCS, bit 2 40 MHz, bit 3 80 MHz, bits 4/5 160 MHz, bit 6
+short GI). Byte and packet counters come from the netdev stats, as in
+the vendor driver. dump_station reports the single peer of a station
+interface (the AP) so "iw station dump" works too. The real BSSID is now
+kept in vif->bssid when the connect/roam event arrives; before, only a
+BSSID given by userspace was stored there. Command responses are now
+trimmed to the length in their header (never below what the caller
+requires), so SDIO padding after a short response is not read as data;
+the vendor copies min(expected, plen - header) the same way
+(cmdevt.c l. 806-810).
+
+Based on: vendor sc2355 (Unisoc 5.4 wlan_combo, same stack as the RG556
+stock sprd_wlan_combo.ko), kernel_modules/kernel5.4/wcn/wlan/wlan_combo/
+common/cfg80211.c sprd_cfg80211_get_station() (l. 691-785),
+sc2355/cmdevt.c sc2355_get_station() (l. 2008-2028), response layout
+sc2355/cmdevt.h struct cmd_get_station (l. 466-473), common/cmd.h
+struct sprd_rate_info (l. 149-154), command number CMD_GET_STATION = 16
+(sc2355/cmdevt.h l. 180-201).
+
+Deviations from the template: flag bits are mapped by name instead of
+copying the low two bits into rate_info.flags; VHT nss is clamped to
+1..8 (cfg80211_calculate_bitrate_vht() WARNs outside; the chip is 1x1);
+out-of-range MCS values are not reported; a response that ends before
+rx_rate is accepted (TX rate and signal only); only station and P2P
+client interfaces are answered, and only for the connected BSSID.
+
+Commands are served while the firmware's data side is powered down (the
+vendor sends commands before its wake-up check, tx.c l. 670-690), so no
+wake-up is needed here.
+
+Origin: derived (weikaizhi4/android_kernel_ums9620 @ dfab7ff34 (sc2355 wlan_combo get_station))
+Signed-off-by: Robby Czesany <239660374+robbyczgw-cla@users.noreply.github.com>
+
+[pocket-ui T618 port: 7.x cfg80211 passes struct wireless_dev * to get_station/dump_station (6.18 passed the net_device); take the netdev from wdev->netdev and return -EOPNOTSUPP/-ENOENT for a wdev without one. Firmware command and rate parsing unchanged.]
+---
+ drivers/net/wireless/unisoc/cmd.c      |  38 ++++++++
+ drivers/net/wireless/unisoc/cmd.h      |   2 +
+ drivers/net/wireless/unisoc/main.c     | 118 +++++++++++++++++++++++++
+ drivers/net/wireless/unisoc/protocol.h |  28 ++++++
+ 4 files changed, 186 insertions(+)
+
+diff --git a/drivers/net/wireless/unisoc/cmd.c b/drivers/net/wireless/unisoc/cmd.c
+index acb1a96e2..420e2ea73 100644
+--- a/drivers/net/wireless/unisoc/cmd.c
++++ b/drivers/net/wireless/unisoc/cmd.c
+@@ -161,6 +161,13 @@ static int sc23xx_send_cmd_wait(struct sc23xx_dev *sdev, struct sk_buff *skb,
+ 		goto out;
+ 	}
+ 
++	/*
++	 * Drop transport padding: the header's length is what the firmware
++	 * sent (vendor: min(rlen, plen - header)). Never below what the caller
++	 * already required, so responses accepted before still are.
++	 */
++	skb_trim(rskb, max_t(unsigned int, le16_to_cpu(rhdr->len),
++			     sizeof(*rhdr) + min_rsp_len));
+ 	skb_pull(rskb, sizeof(*rhdr));
+ 
+ 	if (ret_skb)
+@@ -825,6 +832,36 @@ int sc23xx_cmd_notify_ip(struct sc23xx_vif *vif, const u8 *ip, u8 len)
+ 	return sc23xx_send_cmd_wait(vif->sdev, skb, NULL, 0);
+ }
+ 
++/*
++ * CMD_GET_STATION has no payload. Older firmware may end the response after
++ * txfailed (no rx_rate), so accept anything up to there and report the
++ * length; the caller fills in the RX rate only if it is present.
++ * Template: vendor sc2355 cmdevt.c sc2355_get_station().
++ */
++int sc23xx_cmd_get_station(struct sc23xx_vif *vif,
++			   struct sc23xx_rsp_get_station *rsp, size_t *rsp_len)
++{
++	struct sk_buff *skb, *rskb;
++	int ret;
++
++	skb = sc23xx_cmd_alloc_skb(CMD_GET_STATION, 0, vif->idx);
++	if (!skb)
++		return -ENOMEM;
++
++	ret = sc23xx_send_cmd_wait(vif->sdev, skb, &rskb,
++				   offsetof(struct sc23xx_rsp_get_station,
++					    rx_rate));
++	if (ret)
++		return ret;
++
++	memset(rsp, 0, sizeof(*rsp));
++	*rsp_len = min_t(size_t, rskb->len, sizeof(*rsp));
++	memcpy(rsp, rskb->data, *rsp_len);
++	dev_kfree_skb(rskb);
++
++	return 0;
++}
++
+ int sc23xx_cmd_set_mac_addr(struct sc23xx_vif *vif, const u8 *mac_addr)
+ {
+ 	struct sc23xx_req_set_mac_addr *req;
+@@ -1279,6 +1316,7 @@ static void sc23xx_handle_connect(struct sc23xx_vif *vif, struct sk_buff *skb)
+ 		cfg80211_roamed(vif->wdev.netdev, &roam_info, GFP_KERNEL);
+ 	}
+ 
++	memcpy(vif->bssid, hdr->bssid, ETH_ALEN);
+ 	vif->state = SC23XX_STATE_CONNECTED;
+ 
+ 	/* Clear any stale transport backpressure from before this (re)connect
+diff --git a/drivers/net/wireless/unisoc/cmd.h b/drivers/net/wireless/unisoc/cmd.h
+index ad9ba9aa3..ad463bcc9 100644
+--- a/drivers/net/wireless/unisoc/cmd.h
++++ b/drivers/net/wireless/unisoc/cmd.h
+@@ -42,6 +42,8 @@ int sc23xx_download_ini_section(struct sc23xx_dev *sdev, u32 section,
+ 				const void *data, u16 size);
+ int sc23xx_get_fw_info(struct sc23xx_dev *sdev);
+ int sc23xx_cmd_notify_ip(struct sc23xx_vif *vif, const u8 *ip, u8 len);
++int sc23xx_cmd_get_station(struct sc23xx_vif *vif,
++			   struct sc23xx_rsp_get_station *rsp, size_t *rsp_len);
+ 
+ void sc23xx_cmd_tx_addba_req(struct work_struct *work);
+ 
+diff --git a/drivers/net/wireless/unisoc/main.c b/drivers/net/wireless/unisoc/main.c
+index f14e46b13..c0432d851 100644
+--- a/drivers/net/wireless/unisoc/main.c
++++ b/drivers/net/wireless/unisoc/main.c
+@@ -3,6 +3,7 @@
+  * Copyright (C) 2025 Otto Pflüger
+  */
+ 
++#include <linux/etherdevice.h>
+ #include <linux/firmware.h>
+ #include <linux/nvmem-consumer.h>
+ #include <linux/rtnetlink.h>
+@@ -284,6 +285,121 @@ static int sc23xx_set_power_mgmt(struct wiphy *wiphy, struct net_device *ndev,
+ 	return sc23xx_cmd_set_power_save(vif, enabled);
+ }
+ 
++/*
++ * Translate a firmware rate descriptor into cfg80211's rate_info. Template:
++ * vendor common/cfg80211.c sprd_cfg80211_get_station(). Differences: the flag
++ * bits are mapped by name instead of being copied (the vendor relies on
++ * RATE_INFO_FLAGS_MCS/VHT_MCS having the firmware's values), nss is clamped
++ * to 1..8 (this is a 1x1 chip; cfg80211 warns on a VHT rate with nss 0), and an
++ * out-of-range MCS is reported as "no rate" rather than passed on.
++ */
++static bool sc23xx_fill_rate(struct rate_info *ri,
++			     const struct sc23xx_rate_info *fw)
++{
++	memset(ri, 0, sizeof(*ri));
++
++	if (fw->flags & SC23XX_RATE_FLAG_BW_160)
++		ri->bw = RATE_INFO_BW_160;
++	else if (fw->flags & SC23XX_RATE_FLAG_BW_80)
++		ri->bw = RATE_INFO_BW_80;
++	else if (fw->flags & SC23XX_RATE_FLAG_BW_40)
++		ri->bw = RATE_INFO_BW_40;
++	else
++		ri->bw = RATE_INFO_BW_20;
++
++	if (fw->flags & SC23XX_RATE_FLAG_SHORT_GI)
++		ri->flags |= RATE_INFO_FLAGS_SHORT_GI;
++
++	if (fw->flags & SC23XX_RATE_FLAG_VHT_MCS) {
++		if (fw->mcs > 9)
++			return false;
++		ri->flags |= RATE_INFO_FLAGS_VHT_MCS;
++		ri->mcs = fw->mcs;
++		ri->nss = clamp_t(u8, fw->nss, 1, 8);
++	} else if (fw->flags & SC23XX_RATE_FLAG_MCS) {
++		if (fw->mcs > 31)
++			return false;
++		ri->flags |= RATE_INFO_FLAGS_MCS;
++		ri->mcs = fw->mcs;
++	} else {
++		ri->legacy = le16_to_cpu(fw->legacy);
++		if (!ri->legacy)
++			return false;
++	}
++
++	return true;
++}
++
++static int sc23xx_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
++			      const u8 *mac, struct station_info *sinfo)
++{
++	struct net_device *ndev = wdev->netdev;
++	struct sc23xx_vif *vif;
++	struct sc23xx_rsp_get_station rsp;
++	size_t len;
++	int ret;
++
++	if (!ndev)
++		return -EOPNOTSUPP;
++	vif = netdev_priv(ndev);
++
++	/* The firmware reports the link of a station interface only. */
++	if (vif->wdev.iftype != NL80211_IFTYPE_STATION &&
++	    vif->wdev.iftype != NL80211_IFTYPE_P2P_CLIENT)
++		return -EOPNOTSUPP;
++	if (vif->state != SC23XX_STATE_CONNECTED ||
++	    !ether_addr_equal(mac, vif->bssid))
++		return -ENOENT;
++
++	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_BYTES) |
++			 BIT_ULL(NL80211_STA_INFO_TX_PACKETS) |
++			 BIT_ULL(NL80211_STA_INFO_RX_BYTES) |
++			 BIT_ULL(NL80211_STA_INFO_RX_PACKETS);
++	sinfo->tx_bytes = ndev->stats.tx_bytes;
++	sinfo->tx_packets = ndev->stats.tx_packets;
++	sinfo->rx_bytes = ndev->stats.rx_bytes;
++	sinfo->rx_packets = ndev->stats.rx_packets;
++
++	ret = sc23xx_cmd_get_station(vif, &rsp, &len);
++	if (ret)
++		return ret;
++
++	sinfo->signal = rsp.signal;
++	sinfo->tx_failed = le32_to_cpu(rsp.txfailed);
++	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_SIGNAL) |
++			 BIT_ULL(NL80211_STA_INFO_TX_FAILED);
++
++	if (sc23xx_fill_rate(&sinfo->txrate, &rsp.tx_rate))
++		sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_BITRATE);
++	if (len == sizeof(rsp) && sc23xx_fill_rate(&sinfo->rxrate, &rsp.rx_rate))
++		sinfo->filled |= BIT_ULL(NL80211_STA_INFO_RX_BITRATE);
++
++	netdev_dbg(ndev,
++		   "station: signal %d noise %d tx flags 0x%x mcs %u legacy %u, rx flags 0x%x mcs %u legacy %u\n",
++		   rsp.signal, rsp.noise, rsp.tx_rate.flags, rsp.tx_rate.mcs,
++		   le16_to_cpu(rsp.tx_rate.legacy), rsp.rx_rate.flags,
++		   rsp.rx_rate.mcs, le16_to_cpu(rsp.rx_rate.legacy));
++
++	return 0;
++}
++
++/* A station interface has exactly one peer: the AP it is connected to. */
++static int sc23xx_dump_station(struct wiphy *wiphy, struct wireless_dev *wdev,
++			       int idx, u8 *mac, struct station_info *sinfo)
++{
++	struct sc23xx_vif *vif;
++
++	if (!wdev->netdev)
++		return -ENOENT;
++	vif = netdev_priv(wdev->netdev);
++	if (idx != 0 || vif->state != SC23XX_STATE_CONNECTED)
++		return -ENOENT;
++
++	memcpy(mac, vif->bssid, ETH_ALEN);
++
++	return sc23xx_get_station(wiphy, wdev, mac, sinfo);
++}
++
+ static int sc23xx_sched_scan_start(struct wiphy *wiphy, struct net_device *ndev,
+ 				   struct cfg80211_sched_scan_request *request)
+ {
+@@ -334,6 +450,8 @@ static const struct cfg80211_ops sc23xx_ops = {
+ 	.change_virtual_intf = sc23xx_change_virtual_intf,
+ 	.mgmt_tx = sc23xx_mgmt_tx,
+ 	.set_power_mgmt = sc23xx_set_power_mgmt,
++	.get_station = sc23xx_get_station,
++	.dump_station = sc23xx_dump_station,
+ 	.sched_scan_start = sc23xx_sched_scan_start,
+ 	.sched_scan_stop = sc23xx_sched_scan_stop,
+ 	/*
+diff --git a/drivers/net/wireless/unisoc/protocol.h b/drivers/net/wireless/unisoc/protocol.h
+index 472e8f11f..b80b1cd0b 100644
+--- a/drivers/net/wireless/unisoc/protocol.h
++++ b/drivers/net/wireless/unisoc/protocol.h
+@@ -170,6 +170,7 @@ enum {
+ 	CMD_SCHED_SCAN = 0x0c,
+ 	CMD_DISCONNECT = 0x0d,
+ 	CMD_KEY = 0x0e,
++	CMD_GET_STATION = 0x10,
+ 	CMD_TX_MGMT = 0x15,
+ 	CMD_SET_IE = 0x19,
+ 	CMD_NOTIFY_IP_ACQUIRED = 0x1a,
+@@ -371,6 +372,33 @@ struct sc23xx_req_ba {
+ 	u8 success;
+ } __packed;
+ 
++/*
++ * CMD_GET_STATION response (vendor sc2355 cmdevt.h struct cmd_get_station).
++ * The rate flags use the firmware's own bit layout, not enum rate_info_flags.
++ */
++#define SC23XX_RATE_FLAG_MCS		BIT(0)
++#define SC23XX_RATE_FLAG_VHT_MCS	BIT(1)
++#define SC23XX_RATE_FLAG_BW_40		BIT(2)
++#define SC23XX_RATE_FLAG_BW_80		BIT(3)
++#define SC23XX_RATE_FLAG_BW_160		(BIT(4) | BIT(5))
++#define SC23XX_RATE_FLAG_SHORT_GI	BIT(6)
++
++struct sc23xx_rate_info {
++	u8 flags;
++	u8 mcs;
++	__le16 legacy;	/* 100 kbit/s */
++	u8 nss;
++} __packed;
++
++struct sc23xx_rsp_get_station {
++	struct sc23xx_rate_info tx_rate;
++	s8 signal;	/* dBm */
++	u8 noise;
++	u8 reserved;
++	__le32 txfailed;
++	struct sc23xx_rate_info rx_rate;
++} __packed;
++
+ struct sc23xx_rsp_fw_info_1 {
+ 	__le32 chip_model;
+ 	__le32 chip_version;

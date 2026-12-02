@@ -1,0 +1,244 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robby Czesany <239660374+robbyczgw-cla@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 23:35:23 +0100
+Subject: [PATCH] wifi: sc23xx: deliver RX data via threaded NAPI and GRO
+
+sc23xx_rx_now() called netif_rx() from the transport's receive thread.
+On SDIO that is sdiohal_rx_thread, the SCHED_FIFO thread that also
+issues the CMD53 reads: netif_rx() disables and re-enables bottom
+halves, so the NET_RX softirq (IP, TCP, socket wakeup and the TCP ACK
+that goes back out) ran inline on that thread for every 1.5 KB frame,
+and the next SDIO read of the batch waited for the whole stack.
+
+Queue in-order frames on a private list instead and hand them to the
+stack from a threaded NAPI context (dummy netdev, own napi/ kthread)
+with napi_gro_receive(), so TCP sees GRO-merged segments and the
+receive thread only reads the bus, copies and reorders. The vif is
+looked up when the frame is delivered (under vif_srcu, as before), so a
+frame still queued when its interface goes away is dropped, not
+delivered to a freed netdev.
+
+The vendor stack does the same split: sdio_rx_handle() only takes the
+credits and queues the mbuf list, an ordered WQ_HIGHPRI workqueue
+parses and reorders, and a second one calls netif_receive_skb()
+(Unisoc 5.4 sprd_wlan_combo sc2355/sdio.c sdio_rx_handle,
+sc2355/rx.c rx_net_work_queue / common/iface.c sprd_netif_rx).
+Pattern for the NAPI context: ath10k snoc (alloc_netdev_dummy,
+netif_threaded_enable).
+
+The private queue is bounded like the netif_rx() backlog (1000 frames);
+frames beyond it are dropped and counted in the read-only parameter
+/sys/module/sc23xx_wlan/parameters/rx_napi_drops (review: an unbounded
+queue would hide overload that softnet_stat used to show).
+
+Runtime switch for A/B measurements:
+/sys/module/sc23xx_wlan/parameters/rx_gro (default Y; N = netif_rx()
+on the caller's thread as before).
+
+
+Origin: ours (pocket-ui RG556 Wi-Fi set C: RX via threaded NAPI and GRO)
+Signed-off-by: Robby Czesany <239660374+robbyczgw-cla@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/net/wireless/unisoc/main.c   |   8 ++
+ drivers/net/wireless/unisoc/sc23xx.h |   9 +++
+ drivers/net/wireless/unisoc/txrx.c   | 106 ++++++++++++++++++++++++++-
+ drivers/net/wireless/unisoc/txrx.h   |   2 +
+ 4 files changed, 122 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/net/wireless/unisoc/main.c b/drivers/net/wireless/unisoc/main.c
+index c0432d851..67087a7ed 100644
+--- a/drivers/net/wireless/unisoc/main.c
++++ b/drivers/net/wireless/unisoc/main.c
+@@ -613,6 +613,13 @@ void *sc23xx_alloc_device(struct device *dev, size_t size,
+ 		return ERR_PTR(-ENOMEM);
+ 	}
+ 
++	if (sc23xx_rx_napi_init(sdev)) {
++		wiphy_err(sdev->wiphy, "failed to set up RX NAPI\n");
++		destroy_workqueue(sdev->evt_wq);
++		wiphy_free(sdev->wiphy);
++		return ERR_PTR(-ENOMEM);
++	}
++
+ 	mutex_init(&sdev->pwr_state_lock);
+ 	mutex_init(&sdev->cmd_lock);
+ 	mutex_init(&sdev->vif_lock);
+@@ -691,6 +698,7 @@ EXPORT_SYMBOL_GPL(sc23xx_alloc_device);
+ 
+ void sc23xx_free_device(struct sc23xx_dev *sdev)
+ {
++	sc23xx_rx_napi_deinit(sdev);
+ 	destroy_workqueue(sdev->evt_wq);
+ 	mutex_destroy(&sdev->cmd_lock);
+ 	mutex_destroy(&sdev->vif_lock);
+diff --git a/drivers/net/wireless/unisoc/sc23xx.h b/drivers/net/wireless/unisoc/sc23xx.h
+index e11640c1f..ef4e09618 100644
+--- a/drivers/net/wireless/unisoc/sc23xx.h
++++ b/drivers/net/wireless/unisoc/sc23xx.h
+@@ -164,6 +164,15 @@ struct sc23xx_dev {
+ 	 */
+ 	atomic_t tx_credit[SC23XX_TX_COLORS];
+ 	atomic_t tx_seq;
++
++	/*
++	 * Data frames released in order (by the reorder code or directly) wait
++	 * here for a threaded NAPI context that hands them to GRO, so the
++	 * transport's receive thread never runs the network stack itself.
++	 */
++	struct net_device *napi_dev;
++	struct napi_struct napi;
++	struct sk_buff_head rx_napi_q;
+ };
+ 
+ void *sc23xx_alloc_device(struct device *dev, size_t size,
+diff --git a/drivers/net/wireless/unisoc/txrx.c b/drivers/net/wireless/unisoc/txrx.c
+index 00b699376..96a61b040 100644
+--- a/drivers/net/wireless/unisoc/txrx.c
++++ b/drivers/net/wireless/unisoc/txrx.c
+@@ -50,7 +50,33 @@ static inline dma_addr_t sc23xx_addr_to_dma(struct sc23xx_addr *addr)
+ 	       get_unaligned_le32(&addr->l));
+ }
+ 
+-void sc23xx_rx_now(struct sc23xx_dev *sdev, struct sk_buff *skb)
++/*
++ * Hand frames to the stack from a threaded NAPI context with GRO instead of
++ * netif_rx() in the caller. The callers are the transport's receive thread
++ * (SDIO: sdiohal_rx_thread, which also drives the bus) and the reorder timer.
++ * netif_rx() from the receive thread ran the whole NET_RX softirq (IP, TCP,
++ * socket wakeup, the TCP ACK we send back) on that thread for every frame,
++ * so the next SDIO read waited for the stack; one GRO pass per batch also
++ * costs far less CPU than one stack pass per 1.5 KB frame. Can be switched
++ * off at runtime for A/B measurements (falls back to netif_rx()).
++ */
++static bool rx_gro = true;
++module_param(rx_gro, bool, 0644);
++MODULE_PARM_DESC(rx_gro, "Deliver RX data via threaded NAPI + GRO (default Y)");
++
++/*
++ * The private queue in front of NAPI is bounded like the per-CPU backlog that
++ * netif_rx() fills (netdev_max_backlog, default 1000): when the bus thread
++ * outruns the NAPI thread, frames are dropped and counted instead of piling
++ * up without limit.
++ */
++#define SC23XX_RX_NAPI_QLEN	1000
++static unsigned int rx_napi_drops;
++module_param(rx_napi_drops, uint, 0444);
++MODULE_PARM_DESC(rx_napi_drops, "RX frames dropped because the NAPI queue was full");
++
++static void sc23xx_rx_deliver(struct sc23xx_dev *sdev, struct sk_buff *skb,
++			      struct napi_struct *napi)
+ {
+ 	struct sc23xx_rx_data_hdr *hdr = (void *)skb->data;
+ 	struct sc23xx_vif *vif;
+@@ -61,8 +87,10 @@ void sc23xx_rx_now(struct sc23xx_dev *sdev, struct sk_buff *skb)
+ 	srcu_idx = srcu_read_lock(&sdev->vif_srcu);
+ 
+ 	vif = sc23xx_get_vif(sdev, hdr->common.ctx_id);
+-	if (!vif)
++	if (!vif) {
++		dev_kfree_skb_any(skb);
+ 		goto out_unlock;
++	}
+ 	ndev = vif->wdev.netdev;
+ 	if (!ndev) {
+ 		dev_kfree_skb_any(skb);
+@@ -83,12 +111,84 @@ void sc23xx_rx_now(struct sc23xx_dev *sdev, struct sk_buff *skb)
+ 	skb->protocol = eth_type_trans(skb, ndev);
+ 	ndev->stats.rx_packets++;
+ 	ndev->stats.rx_bytes += len;
+-	netif_rx(skb);
++	if (napi)
++		napi_gro_receive(napi, skb);
++	else
++		netif_rx(skb);
+ 
+ out_unlock:
+ 	srcu_read_unlock(&sdev->vif_srcu, srcu_idx);
+ }
+ 
++static int sc23xx_rx_napi_poll(struct napi_struct *napi, int budget)
++{
++	struct sc23xx_dev *sdev = container_of(napi, struct sc23xx_dev, napi);
++	struct sk_buff *skb;
++	int done = 0;
++
++	while (done < budget && (skb = skb_dequeue(&sdev->rx_napi_q))) {
++		sc23xx_rx_deliver(sdev, skb, napi);
++		done++;
++	}
++
++	if (done < budget)
++		napi_complete_done(napi, done);
++
++	return done;
++}
++
++int sc23xx_rx_napi_init(struct sc23xx_dev *sdev)
++{
++	skb_queue_head_init(&sdev->rx_napi_q);
++
++	sdev->napi_dev = alloc_netdev_dummy(0);
++	if (!sdev->napi_dev)
++		return -ENOMEM;
++
++	netif_napi_add(sdev->napi_dev, &sdev->napi, sc23xx_rx_napi_poll);
++	/* own kthread (napi/...), not the softirq of whoever schedules us */
++	netif_threaded_enable(sdev->napi_dev);
++	napi_enable(&sdev->napi);
++
++	return 0;
++}
++
++void sc23xx_rx_napi_deinit(struct sc23xx_dev *sdev)
++{
++	if (!sdev->napi_dev)
++		return;
++
++	napi_disable(&sdev->napi);
++	netif_napi_del(&sdev->napi);
++	skb_queue_purge(&sdev->rx_napi_q);
++	free_netdev(sdev->napi_dev);
++	sdev->napi_dev = NULL;
++}
++
++/* Process context or softirq (reorder timer). Frames arrive here in order. */
++void sc23xx_rx_now(struct sc23xx_dev *sdev, struct sk_buff *skb)
++{
++	if (!READ_ONCE(rx_gro) || !sdev->napi_dev) {
++		sc23xx_rx_deliver(sdev, skb, NULL);
++		return;
++	}
++
++	if (skb_queue_len(&sdev->rx_napi_q) >= SC23XX_RX_NAPI_QLEN) {
++		WRITE_ONCE(rx_napi_drops, READ_ONCE(rx_napi_drops) + 1);
++		dev_kfree_skb_any(skb);
++	} else {
++		skb_queue_tail(&sdev->rx_napi_q, skb);
++	}
++	/*
++	 * Threaded NAPI: this only wakes the napi kthread. The bh section keeps
++	 * napi_schedule() from leaving a raised softirq behind in process
++	 * context should the threaded mode ever be off.
++	 */
++	local_bh_disable();
++	napi_schedule(&sdev->napi);
++	local_bh_enable();
++}
++
+ static void sc23xx_rx_single_addr(struct sc23xx_dev *sdev,
+ 				  struct sc23xx_addr *addr)
+ {
+diff --git a/drivers/net/wireless/unisoc/txrx.h b/drivers/net/wireless/unisoc/txrx.h
+index 0444eb254..18617d539 100644
+--- a/drivers/net/wireless/unisoc/txrx.h
++++ b/drivers/net/wireless/unisoc/txrx.h
+@@ -13,6 +13,8 @@ void sc23xx_rx_addba_req(struct sc23xx_dev *sdev, u8 sta_lut_idx, u8 tid,
+ 			 u16 win_start, u16 win_size);
+ void sc23xx_rx_delba_req(struct sc23xx_dev *sdev, u8 sta_lut_idx, u8 tid);
+ void sc23xx_rx_now(struct sc23xx_dev *sdev, struct sk_buff *skb);
++int sc23xx_rx_napi_init(struct sc23xx_dev *sdev);
++void sc23xx_rx_napi_deinit(struct sc23xx_dev *sdev);
+ int sc23xx_tx_prepare(struct sc23xx_vif *vif, struct sk_buff *skb);
+ void sc23xx_free_txrx_buffers(struct sc23xx_dev *sdev);
+ 

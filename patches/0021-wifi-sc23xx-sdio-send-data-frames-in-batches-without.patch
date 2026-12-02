@@ -1,0 +1,446 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robby Czesany <239660374+robbyczgw-cla@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 20:23:10 +0100
+Subject: [PATCH] wifi: sc23xx: sdio: send data frames in batches without  a
+ copy
+
+Every data frame, including every TCP ACK of a download, was its own
+direct sdiohal write: a kmalloc, a memcpy, the TX wakelock, the resume
+check and a CP wake/sleep handshake (sdiohal_list_direct_write()) per
+frame, one CMD53 each. On the RG556 an upload collapses to 0.07-0.6 MB/s
+as soon as something downloads at the same time, and the same driver on
+the RG Rotate tops out at ~25 Mbit/s up against ~176 Mbit/s down.
+
+Drain the TX backlog in batches instead: take up to 64 frames, reserve a
+credit and stamp each one as before, point one mbuf per frame at the
+frame and push the whole list with a single direct write (one ADMA
+chain, one CP wake-up). The public header goes into 4 bytes of skb
+headroom, which the netdev now requests (bus_tx_headroom); when the
+headroom is not writable the frame is bounce-copied as before. The frame
+start is usually not 4-byte aligned (11-byte data header + 14-byte
+Ethernet header); the sdhci core bounces the unaligned first bytes of
+each ADMA2 segment through its align buffer (sdhci_adma_table_pre(),
+no sdhci-sprd quirk disables it), as the vendor relies on too.
+tx_zero_copy=N (/sys/module/sc23xx_wlan_sdio/parameters/tx_zero_copy)
+bounce-copies every frame again, for A/B tests on the device.
+
+The direct path is synchronous, so frames and bounce buffers are freed
+right after the write. Mbufs a batch does not fill (credit ran out
+mid-batch, unbufferable frame) go back to the pool. At most one batch
+worth of frames leaves the queue per write, dropped ones included.
+
+A failed write drops the batch, as the one-frame path before did with its
+frame: credits and sequence numbers stay spent. sdiohal does not report
+how many frames of a failed CMD53 the CP took, so a retry could repeat
+accepted frames and a credit refund could revive credit that an all-zero
+FLOWCON reset had just cleared (review of the first version, which
+requeued and refunded like the vendor). Credit starvation, order on a
+credit stop and the netif low-water wake behave as before.
+
+Template: vendor sc2355 (Unisoc 5.4 wlan_combo, same stack as the RG556
+stock sprd_wlan_combo.ko), kernel_modules/kernel5.4/wcn/wlan/wlan_combo/
+sc2355/sdio.c: batch of at most 64 (sc2355_fc_get_send_num(), l. 1445-
+1460), mbufs pointed at the frame data with the bus header room in front
+and one sprdwcn_bus_push_list_direct() for the whole list (l. 580-672).
+sdiohal limits: MAX_CHAIN_NODE_NUM = 100 nodes per ADMA chain, sg_list
+sized MAX_CHAIN_NODE_NUM + 1, per-frame size checked against
+MAX_PAC_SIZE (sprdwcn/sdio/sdiohal.h, sdiohal_main.c
+sdiohal_config_packer_chain()).
+
+Deviations from the template: the vendor hands written mbufs to a
+"topop" list and frees them later; the direct write is synchronous, so
+this frees them in place; the vendor requeues and refunds a failed write
+(sdio.c l. 657-665), this drops it (see above). The bounce fallback for a
+non-writable head is ours. If the mbuf pool runs dry or a write
+failed, the thread backs off for 1-2 ms instead of spinning.
+
+Rebased onto rg556-239a (30.11.2026): the TX loop keeps the bus_down
+check of the standby fix (0066) before every batch. Not yet run on
+hardware.
+
+Origin: ours (pocket-ui RG556 Wi-Fi set C: batched zero-copy TX)
+Signed-off-by: Robby Czesany <239660374+robbyczgw-cla@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+[T618 port: include context only (thwonp's sdio.c has no linux/firmware.h)]
+---
+ drivers/net/wireless/unisoc/sc23xx.h |   2 +
+ drivers/net/wireless/unisoc/sdio.c   | 259 +++++++++++++++++++++++----
+ drivers/net/wireless/unisoc/vif.c    |   1 +
+ 3 files changed, 226 insertions(+), 36 deletions(-)
+
+diff --git a/drivers/net/wireless/unisoc/sc23xx.h b/drivers/net/wireless/unisoc/sc23xx.h
+index 85c641e7a..3209b8cb1 100644
+--- a/drivers/net/wireless/unisoc/sc23xx.h
++++ b/drivers/net/wireless/unisoc/sc23xx.h
+@@ -110,6 +110,8 @@ struct sc23xx_dev {
+ 	struct wiphy *wiphy;
+ 	const struct sc23xx_bus_ops *bus_ops;
+ 	bool use_dma;
++	/* extra headroom the transport puts in front of a data frame */
++	unsigned int bus_tx_headroom;
+ 
+ 	enum sc23xx_pwr_state pwr_state;
+ 	struct mutex pwr_state_lock;
+diff --git a/drivers/net/wireless/unisoc/sdio.c b/drivers/net/wireless/unisoc/sdio.c
+index 1a7c2f00b..7ded9cba5 100644
+--- a/drivers/net/wireless/unisoc/sdio.c
++++ b/drivers/net/wireless/unisoc/sdio.c
+@@ -8,6 +8,7 @@
+  * Copyright (C) 2021-2022 Unisoc (Shanghai) Technologies Co. Ltd
+  */
+ 
++#include <linux/delay.h>
+ #include <linux/freezer.h>
+ #include <linux/kthread.h>
+ #include <linux/module.h>
+@@ -65,6 +66,16 @@
+ #define SC23XX_SDIO_DATA_TXQ_LOW	128
+ #define SC23XX_SDIO_DATA_TXQ_MAX	512
+ 
++/*
++ * Frames per direct data write. The vendor driver sends at most 64 per write
++ * (sc2355/sdio.c sc2355_fc_get_send_num()); sdiohal takes at most
++ * MAX_CHAIN_NODE_NUM (100) per ADMA chain.
++ */
++#define SC23XX_SDIO_TX_BATCH		64
++
++/* stamp result on a chip that needs no TX credit */
++#define SC23XX_SDIO_NO_COLOR		SC23XX_TX_COLORS
++
+ struct sc23xx_sdio {
+ 	struct sc23xx_dev sdev; /* must be first */
+ 	struct platform_device *pdev;
+@@ -77,6 +88,10 @@ struct sc23xx_sdio {
+ 	struct sk_buff_head data_txq;
+ 	wait_queue_head_t data_tx_wait;
+ 	struct task_struct *data_tx_thread;
++
++	/* frames of the batch in flight, only touched by the TX thread */
++	struct sk_buff *tx_batch_skb[SC23XX_SDIO_TX_BATCH];
++	void *tx_batch_bounce[SC23XX_SDIO_TX_BATCH];
+ };
+ 
+ /*
+@@ -187,40 +202,35 @@ static int sc23xx_sdio_tx_cmd(struct sc23xx_dev *sdev, struct sk_buff *skb)
+ }
+ 
+ /*
+- * Stamp and transmit one data frame. Runs in the TX-thread (process) context:
+- * the data port must be written with the "direct" sdiohal path, which wakes
+- * the CP before the transfer and sleeps, so it cannot run from softirq.
++ * Reserve a TX credit and stamp the frame with its color and sequence number.
+  *
+- * Returns true if the frame was consumed (sent or freed), false if it could
+- * not be sent right now (no TX credit) and the caller should requeue it and
+- * park until the firmware grants more credit.
++ * SC2355 gates data TX on per-color credits granted by the firmware
++ * (EVT_SDIO_FLOWCON). Every frame must carry a color that has credit plus a
++ * running sequence number in the data header's seq_info field. If no credit
++ * is available the frame must be requeued rather than dropped: dropping is a
++ * TCP loss signal that collapses throughput, so we push back on the stack
++ * (netif queue stop) and wait for the next grant.
++ *
++ * Returns the color whose credit was taken, SC23XX_SDIO_NO_COLOR on a chip
++ * without credit, or -EBUSY when no color has credit left.
+  */
+-static bool sc23xx_sdio_send_data_frame(struct sc23xx_dev *sdev,
++static int sc23xx_sdio_stamp_data_frame(struct sc23xx_dev *sdev,
+ 					struct sk_buff *skb)
+ {
+ 	struct sc23xx_tx_data_hdr *hdr = (void *)skb->data;
++	int color = SC23XX_SDIO_NO_COLOR;
+ 
+-	/*
+-	 * SC2355 gates data TX on per-color credits granted by the firmware
+-	 * (EVT_SDIO_FLOWCON). Every frame must carry a color that has credit
+-	 * plus a running sequence number in the data header's seq_info field.
+-	 * Reserve a credit here and stamp the frame. If none is available,
+-	 * leave the frame for the caller to requeue rather than dropping it:
+-	 * dropping is a TCP loss signal that collapses throughput, so we push
+-	 * back on the stack (netif queue stop) and wait for the next grant.
+-	 */
+ 	if (sdev->credit_capa == SC23XX_TX_WITH_CREDIT) {
+-		int color = sc23xx_tx_reserve_credit(sdev);
+-
++		color = sc23xx_tx_reserve_credit(sdev);
+ 		if (color < 0)
+-			return false;
++			return color;
+ 
+ 		put_unaligned_le16(sc23xx_tx_seq_info(sdev, color),
+ 				   &hdr->seq_info);
+ 	}
+ 
+ 	wiphy_dbg(sdev->wiphy,
+-		  "tx data (direct): type=%u lut=%u seq_info=0x%04x len=%u cred[%d %d %d %d]\n",
++		  "tx data: type=%u lut=%u seq_info=0x%04x len=%u cred[%d %d %d %d]\n",
+ 		  hdr->common.type, hdr->sta_lut_index,
+ 		  get_unaligned_le16(&hdr->seq_info), skb->len,
+ 		  atomic_read(&sdev->tx_credit[0]),
+@@ -228,9 +238,170 @@ static bool sc23xx_sdio_send_data_frame(struct sc23xx_dev *sdev,
+ 		  atomic_read(&sdev->tx_credit[2]),
+ 		  atomic_read(&sdev->tx_credit[3]));
+ 
+-	sc23xx_sdio_tx(SC23XX_SDIO_TX_DATA_PORT, skb->data, skb->len, true);
+-	dev_kfree_skb_any(skb);
+-	return true;
++	return color;
++}
++
++/*
++ * Point an mbuf at the frame, public header included. sdiohal writes the
++ * public header into the 4 bytes in front of the payload and the ADMA engine
++ * reads ALIGN(4 + len, 4) bytes straight from there. Use the skb's own
++ * headroom when it is writable (the common case: the netdev asks for the
++ * headroom), otherwise fall back to a bounce copy as before.
++ *
++ * The frame start is usually not 4-byte aligned (11-byte data header in
++ * front of a 14-byte Ethernet header). The sdhci core bounces the first
++ * unaligned bytes of each ADMA2 segment through its align buffer
++ * (sdhci_adma_table_pre()), and sdhci-sprd sets no quirk that disables
++ * that; the vendor driver relies on the same. tx_zero_copy=N goes back to
++ * the bounce copy for every frame, for A/B tests.
++ *
++ * Returns the bounce buffer (to be freed after the write), NULL for
++ * zero-copy, or an ERR_PTR.
++ */
++static bool tx_zero_copy = true;
++module_param(tx_zero_copy, bool, 0644);
++MODULE_PARM_DESC(tx_zero_copy,
++		 "Write data frames straight from the skb (N: bounce-copy every frame)");
++
++static void *sc23xx_sdio_map_data_frame(struct sk_buff *skb,
++					struct mbuf_t *mbuf)
++{
++	unsigned int len = skb->len;
++	u8 *buf;
++
++	if (READ_ONCE(tx_zero_copy) && !skb_cow_head(skb, SC23XX_SDIO_PUH_LEN)) {
++		buf = skb_push(skb, SC23XX_SDIO_PUH_LEN);
++		/* check_sum must be 0, see sc23xx_sdio_tx() */
++		memset(buf, 0, SC23XX_SDIO_PUH_LEN);
++		mbuf->buf = buf;
++		mbuf->len = len;
++		return NULL;
++	}
++
++	buf = kmalloc(SC23XX_SDIO_PUH_LEN + len, GFP_KERNEL);
++	if (!buf)
++		return ERR_PTR(-ENOMEM);
++
++	memset(buf, 0, SC23XX_SDIO_PUH_LEN);
++	memcpy(buf + SC23XX_SDIO_PUH_LEN, skb->data, len);
++	mbuf->buf = buf;
++	mbuf->len = len;
++	return buf;
++}
++
++/*
++ * Free the frames of a batch once its synchronous write returned, whether it
++ * succeeded or failed. A failed write drops the batch, as the one-frame path
++ * before did with its frame: the credits and sequence numbers stay spent.
++ * sdiohal does not tell how many frames of a failed CMD53 the CP accepted, so
++ * neither a retry (it could repeat frames the CP already took) nor giving the
++ * credits back (they could revive credit that an all-zero FLOWCON reset just
++ * cleared) is safe. TCP recovers the lost frames.
++ */
++static void sc23xx_sdio_free_batch(struct sc23xx_sdio *priv, int n)
++{
++	int i;
++
++	for (i = 0; i < n; i++) {
++		kfree(priv->tx_batch_bounce[i]);
++		dev_kfree_skb_any(priv->tx_batch_skb[i]);
++	}
++}
++
++/*
++ * Send up to SC23XX_SDIO_TX_BATCH queued data frames with ONE direct sdiohal
++ * write. Runs in the TX-thread (process) context: the data port must be
++ * written with the "direct" path, which wakes the CP before the transfer and
++ * sleeps, so it cannot run from softirq. The direct path is synchronous (the
++ * ADMA write has finished when it returns), so the frames are freed here.
++ *
++ * Until now every frame was a write of its own, each paying the TX wakelock,
++ * the resume check and a CP wake/sleep handshake (sdiohal_list_direct_write),
++ * plus a kmalloc and a copy. Every TCP ACK of a download was such a write,
++ * competing with RX for the host.
++ *
++ * Returns the number of frames sent, or a negative errno when nothing could be
++ * sent (no mbuf, or the write failed and the batch was dropped). *no_credit
++ * is set when the batch stopped because the firmware has no credit left; the
++ * caller then parks until the next grant.
++ */
++static int sc23xx_sdio_send_data_batch(struct sc23xx_sdio *priv,
++				       bool *no_credit)
++{
++	struct sc23xx_dev *sdev = &priv->sdev;
++	struct mbuf_t *head = NULL, *tail = NULL, *pos, *last = NULL;
++	struct sk_buff *skb;
++	int num, n = 0, taken, ret, color;
++	void *bounce;
++
++	*no_credit = false;
++
++	num = min_t(int, skb_queue_len(&priv->data_txq), SC23XX_SDIO_TX_BATCH);
++	if (!num)
++		return 0;
++
++	ret = sprdwcn_bus_list_alloc(SC23XX_SDIO_TX_DATA_PORT, &head, &tail,
++				     &num);
++	if (ret || !head || !tail || num <= 0) {
++		wiphy_err_ratelimited(sdev->wiphy, "no TX mbuf available\n");
++		return -ENOMEM;
++	}
++
++	/* at most num frames leave the queue per batch, dropped ones included */
++	pos = head;
++	for (taken = 0; taken < num && (skb = skb_dequeue(&priv->data_txq)); taken++) {
++		color = sc23xx_sdio_stamp_data_frame(sdev, skb);
++		if (color < 0) {
++			/* keep the order: back to the head of the queue */
++			skb_queue_head(&priv->data_txq, skb);
++			*no_credit = true;
++			break;
++		}
++
++		bounce = sc23xx_sdio_map_data_frame(skb, pos);
++		if (IS_ERR(bounce)) {
++			/* as before: a frame we cannot buffer is dropped */
++			dev_kfree_skb_any(skb);
++			continue;
++		}
++
++		priv->tx_batch_skb[n] = skb;
++		priv->tx_batch_bounce[n] = bounce;
++		last = pos;
++		pos = pos->next;
++		n++;
++	}
++
++	/* hand back the mbufs this batch did not fill */
++	if (n < num) {
++		struct mbuf_t *spare = last ? last->next : head;
++
++		for (pos = spare; pos; pos = pos->next)
++			pos->buf = NULL;
++		sprdwcn_bus_list_free(SC23XX_SDIO_TX_DATA_PORT, spare, tail,
++				      num - n);
++		if (!last)
++			return 0;
++		last->next = NULL;
++		tail = last;
++	}
++
++	ret = sprdwcn_bus_push_list_direct(SC23XX_SDIO_TX_DATA_PORT, head,
++					   tail, n);
++
++	for (pos = head; pos; pos = pos->next)
++		pos->buf = NULL;
++	sprdwcn_bus_list_free(SC23XX_SDIO_TX_DATA_PORT, head, tail, n);
++
++	sc23xx_sdio_free_batch(priv, n);
++	if (ret) {
++		wiphy_err_ratelimited(sdev->wiphy,
++				      "data TX of %d frames failed: %d, dropped\n",
++				      n, ret);
++		return -EIO;
++	}
++
++	return n;
+ }
+ 
+ static int sc23xx_sdio_data_tx_thread(void *data)
+@@ -238,6 +409,7 @@ static int sc23xx_sdio_data_tx_thread(void *data)
+ 	struct sc23xx_sdio *priv = data;
+ 	struct sc23xx_dev *sdev = &priv->sdev;
+ 	struct sk_buff *skb;
++	bool sent_err;
+ 
+ 	/*
+ 	 * kthreads are PF_NOFREEZE by default. Unfrozen, this thread was woken
+@@ -257,6 +429,7 @@ static int sc23xx_sdio_data_tx_thread(void *data)
+ 	set_user_nice(current, -20);
+ 
+ 	while (!kthread_should_stop()) {
++		sent_err = false;
+ 		/*
+ 		 * Only declare the host idle when the backlog is genuinely
+ 		 * empty. HOST_IDLE lets the firmware power down its WiFi data
+@@ -323,29 +496,42 @@ static int sc23xx_sdio_data_tx_thread(void *data)
+ 		if (kthread_should_stop())
+ 			break;
+ 
+-		while (!READ_ONCE(sc23xx_sdio_bus_down) &&
+-		       (skb = skb_dequeue(&priv->data_txq))) {
+-			if (!sc23xx_sdio_send_data_frame(sdev, skb)) {
+-				/*
+-				 * Out of credit: put the frame back at the head
+-				 * of the queue (preserving order) and stop
+-				 * draining. The outer wait re-parks us until a
+-				 * grant arrives; meanwhile the backlog stays up
+-				 * and keeps the netdev queues stopped.
+-				 */
+-				skb_queue_head(&priv->data_txq, skb);
++		for (;;) {
++			bool no_credit;
++			int sent;
++
++			/* bus going down for system sleep: keep the backlog */
++			if (READ_ONCE(sc23xx_sdio_bus_down))
+ 				break;
+-			}
++
++			sent = sc23xx_sdio_send_data_batch(priv, &no_credit);
++			sent_err = sent < 0;
+ 
+ 			/*
+ 			 * Drained back below the low-water mark: let the stack
+ 			 * feed us again. netif_wake_queue is idempotent, so an
+ 			 * extra call when already running is harmless.
+ 			 */
+-			if (skb_queue_len(&priv->data_txq) <=
++			if (sent > 0 && skb_queue_len(&priv->data_txq) <=
+ 			    SC23XX_SDIO_DATA_TXQ_LOW)
+ 				sc23xx_netif_tx(sdev, true);
++
++			/*
++			 * Out of credit: the frame went back to the head of
++			 * the queue (preserving order). The outer wait
++			 * re-parks us until a grant arrives; meanwhile the
++			 * backlog stays up and keeps the netdev queues
++			 * stopped. Nothing sent for another reason (mbuf
++			 * pool empty): also go round the outer wait instead
++			 * of spinning here.
++			 */
++			if (no_credit || sent <= 0 ||
++			    skb_queue_empty(&priv->data_txq))
++				break;
+ 		}
++		/* no mbuf, or a failed write: back off briefly instead of spinning */
++		if (sent_err)
++			usleep_range(1000, 2000);
+ 
+ 		/*
+ 		 * Backlog fully drained: make sure the netdev queues are running
+@@ -784,6 +970,7 @@ static int sc23xx_sdio_probe(struct platform_device *pdev)
+ 
+ 	priv->pdev = pdev;
+ 	priv->sdev.use_dma = false;
++	priv->sdev.bus_tx_headroom = SC23XX_SDIO_PUH_LEN;
+ 	platform_set_drvdata(pdev, priv);
+ 	sc23xx_sdio_priv = priv;
+ 	register_pm_notifier(&sc23xx_sdio_pm_nb);
+diff --git a/drivers/net/wireless/unisoc/vif.c b/drivers/net/wireless/unisoc/vif.c
+index 575c40684..8d6c1fbb3 100644
+--- a/drivers/net/wireless/unisoc/vif.c
++++ b/drivers/net/wireless/unisoc/vif.c
+@@ -382,6 +382,7 @@ struct sc23xx_vif *sc23xx_vif_new(struct sc23xx_dev *sdev, const char *name,
+ 	ndev->needed_headroom = sizeof(struct sc23xx_tx_data_hdr) + ETH_HLEN;
+ 	if (sdev->use_dma)
+ 		ndev->needed_headroom += sizeof(struct sc23xx_addr);
++	ndev->needed_headroom += sdev->bus_tx_headroom;
+ 
+ 	memcpy(mac_addr, sdev->mac_addr, ETH_ALEN);
+ 	if (test_bit(SC23XX_FLAG_USE_ALT_MAC, &vif->flags))

@@ -1,8 +1,8 @@
 # Third-Party Credits and Provenance
 
-This document records the upstream sources and provenance for every part of the pocket-ui OS Linux kernel for the Anbernic RG Rotate (Unisoc T618 / UMS512). The kernel on the pre-alpha card is beebono's ROCKNIX T618 kernel, built exactly as in beebono's ROCKNIX release `beta-20260818`, with one pocket-ui addition: the device tree overlay in `dts/`.
+This document records the upstream sources and provenance for every part of the pocket-ui OS Linux kernel for the Anbernic RG Rotate (Unisoc T618 / UMS512). The kernel on the pre-alpha card is beebono's ROCKNIX T618 kernel, built exactly as in beebono's ROCKNIX release `beta-20260818`, with two pocket-ui additions: the device tree overlay in `dts/` and the Wi-Fi backport (patches `0012`-`0021`, four rebuilt modules).
 
-Each patch in `patches/` keeps its original `From:` author and carries one `Origin:` trailer stating whether it is **ours**, **derived**, or **ported**, along with the source repository and commit. All 11 patches here are **ported** and applied byte for byte as in beebono's build; the only addition is a mail header with the `Origin:` trailer in front of or inside each file. `scripts/check-origins.py` verifies that every trailer matches its row in the table below.
+Each patch in `patches/` keeps its original `From:` author and carries one `Origin:` trailer stating whether it is **ours**, **derived**, or **ported**, along with the source repository and commit. Patches `0001`-`0011` are **ported** and applied byte for byte as in beebono's build; the only addition is a mail header with the `Origin:` trailer in front of or inside each file. Patches `0012`-`0021` are the card's Wi-Fi backport (**derived** and **ours**). `scripts/check-origins.py` verifies that every trailer matches its row in the table below.
 
 ## Upstream and Community Sources
 
@@ -13,6 +13,9 @@ Each patch in `patches/` keeps its original `From:` author and carries one `Orig
 | **`ROCKNIX/distribution`** | Kernel patches `0001`-`0008` from ROCKNIX's `linux` package (`packages/linux/patches/mainline` and `7.0`), as carried in beebono's fork. | GPL-2.0 | https://github.com/ROCKNIX/distribution |
 | **`beebono/mali_kbase`** | Arm Mali Bifrost GPU kernel driver r54p2, commit `3248d9d67ca16376e094bb73a0e1e54b153fc8a7`, built as `mali_kbase.ko`. Downloaded by `scripts/build.sh`. | GPL-2.0 (`product/kernel/license.txt`) | https://github.com/beebono/mali_kbase |
 | **wireless-regdb** `2026.05.30` | `regulatory.db` and `regulatory.db.p7s`, built into `KERNEL` via `CONFIG_EXTRA_FIRMWARE`. Downloaded by `scripts/build.sh`. | ISC-style (`LICENSE` in the tarball) | https://git.kernel.org/pub/scm/linux/kernel/git/sforshee/wireless-regdb.git |
+| **`thwonp/linux-mainline-sprd`** (branch `rotate-fixes`) | Wi-Fi driver changes since beebono's tree, backported to 7.1 in patch `0012` (commit `8dd3fac9562f89065b6022a6dcfd32f13e8645d4`; upstream commits and their authors, among them thwonp, crackerjacques and jackheinlein, are listed in the patch) | GPL-2.0 | https://github.com/thwonp/linux-mainline-sprd |
+| **Unisoc / Spreadtrum vendor kernel 5.4** (`weikaizhi4/android_kernel_ums9620`) | Reference for the SC2355 Wi-Fi stack (`sc2355` `wlan_combo`) in patches `0013`-`0015` and the vendor behaviour named in `0018`-`0021` (Copyright (C) Spreadtrum Communications Inc. / Unisoc, Inc.) | GPL-2.0 | https://github.com/weikaizhi4/android_kernel_ums9620 |
+| **pocket-ui RG556 kernel** (`robbyczgw-cla/pocket-ui-t820-linux`) | Patches `0013`-`0017` are its RG556 patches `0059`, `0060`, `0066`, `0067` and `0073`; `0018`-`0021` were written for the RG556 too. The RG556 has the same SC2355 Wi-Fi driver; `0013` and `0015` were adapted to this tree (cfg80211 API, context) | GPL-2.0 | https://github.com/robbyczgw-cla/pocket-ui-t820-linux |
 | **GNU Binutils 2.47**, **GCC 15.2.0** | Cross toolchain (`scripts/build-toolchain.sh`); not part of any shipped file. | GPL-3.0 | https://www.gnu.org/software/binutils/ and https://gcc.gnu.org/ |
 
 ## Initramfs Built Into KERNEL
@@ -28,7 +31,7 @@ The shipped `KERNEL` embeds ROCKNIX's initramfs (`init`, BusyBox, parts of the G
 
 ## Per-Patch Origin and License Table
 
-All 11 patches in `patches/series` apply in order with `patch -p1` on top of `beebono/linux-mainline-sprd` `464b3e7b`, matching the order in beebono's ROCKNIX build (`mainline/`, then `7.0/`, then `devices/T618/patches/linux/`).
+All 21 patches in `patches/series` apply in order with `patch -p1` on top of `beebono/linux-mainline-sprd` `464b3e7b`: `0001`-`0011` in the order of beebono's ROCKNIX build (`mainline/`, then `7.0/`, then `devices/T618/patches/linux/`), then the Wi-Fi backport `0012`-`0021`, which changes only the Wi-Fi modules.
 
 | Patch | Subject | Origin | Source / Reference | Author | License |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -43,5 +46,15 @@ All 11 patches in `patches/series` apply in order with `patch -p1` on top of `be
 | `0009` | Input: goodix: do not load the config from disk | **ported** | beebono/distribution @ 5b15a0c695f7 (`devices/T618/patches/linux/000`, added in beebono/distribution 0da29299963a) | Noxwell (beebono) | GPL-2.0 |
 | `0010` | power: supply: sc27xx_fuel_gauge: name the supply "battery" | **ported** | beebono/distribution @ 5b15a0c695f7 (`devices/T618/patches/linux/001`, added in beebono/distribution 0da29299963a) | Noxwell (beebono) | GPL-2.0 |
 | `0011` | arm64: dts: sprd: ums512-rg-rotate: LED colour and function names | **ported** | beebono/distribution @ 5b15a0c695f7 (`devices/T618/patches/linux/002`, added in beebono/distribution 0da29299963a) | Noxwell (beebono) | GPL-2.0 |
+| `0012` | wifi: sc23xx, sprdwcn: backport thwonp's rotate-fixes Wi-Fi changes to 7.1 | **derived** | thwonp/linux-mainline-sprd @ 8dd3fac956 (rotate-fixes Wi-Fi changes since beebono/linux-mainline-sprd 464b3e7) | Robby Czesany (backport; upstream authors listed in the patch) | GPL-2.0 |
+| `0013` | wifi: sc23xx: report signal and bitrate via get_station | **derived** | weikaizhi4/android_kernel_ums9620 @ dfab7ff34 (sc2355 wlan_combo get_station) | Robby Czesany | GPL-2.0 |
+| `0014` | wifi: sc23xx: sdio: drop queued TCP ACKs that a newer ACK supersedes | **derived** | weikaizhi4/android_kernel_ums9620 @ dfab7ff34 (sc2355 tcp_ack.c) | Robby Czesany | GPL-2.0 |
+| `0015` | wifi: sc23xx/sdiohal: keep the SDIO bus untouched across system sleep | **derived** | beebono/linux-mainline-sprd @ 7651e5c25 & weikaizhi4/android_kernel_ums9620 (sc2355) | Robby Czesany | GPL-2.0 |
+| `0016` | wifi: sdiohal: park RX while the SDIO bus is suspended | **ours** | pocket-ui RG556 SDIO suspend RX parking | Robby Czesany | GPL-2.0 |
+| `0017` | wifi: sc23xx: fire-and-forget disable firmware roaming on interface open | **ours** | pocket-ui RG556 Wi-Fi roaming mitigation | Robby Czesany | GPL-2.0 |
+| `0018` | wifi: sc23xx: deliver RX data via threaded NAPI and GRO | **ours** | pocket-ui RG556 Wi-Fi set C | Robby Czesany | GPL-2.0 |
+| `0019` | wifi: sc23xx: reorder: do not push the hole timeout out on every frame | **ours** | pocket-ui RG556 Wi-Fi set C | Robby Czesany | GPL-2.0 |
+| `0020` | wifi: sc23xx: sdio: run the data TX thread at nice -20 like the vendor | **ours** | pocket-ui RG556 Wi-Fi set C | Robby Czesany | GPL-2.0 |
+| `0021` | wifi: sc23xx: sdio: send data frames in batches without a copy | **ours** | pocket-ui RG556 Wi-Fi set C | Robby Czesany | GPL-2.0 |
 
 Paths in the Source / Reference column are relative to `projects/ROCKNIX/` in `beebono/distribution`. Patch `0006` touches the Qualcomm `drm/msm` driver, which this configuration does not build; it is kept here because beebono's build applies it.

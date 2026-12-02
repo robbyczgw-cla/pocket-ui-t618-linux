@@ -2,11 +2,11 @@
 
 > **Pre-alpha test build, use at your own risk: no warranty, and no responsibility for damage, lost data or a reflash. Back up your games and saves first.** This kernel is free software under the GNU General Public License v2.0 and is distributed WITHOUT ANY WARRANTY; see [LICENSE](LICENSE).
 
-pocket-ui OS for the RG Rotate runs on beebono's Linux port for the T618. This repository holds the exact kernel source of our card, the one change we add on top (a D-pad pull-up fix), and a script that rebuilds it byte for byte. Thanks to beebono.
+pocket-ui OS for the RG Rotate runs on beebono's Linux port for the T618. This repository holds the exact kernel source of our card, the few changes we add on top (a D-pad pull-up fix, and thwonp's newer Wi-Fi driver backported to 7.1 with a few extra patches from our RG556 work), and a script that rebuilds it byte for byte. Thanks to beebono and thwonp.
 
 This repository contains the complete GPL-2.0 source and reproducible build scripts for the Linux kernel on the **pocket-ui OS** pre-alpha card for the **Anbernic RG Rotate** (Unisoc T618 / UMS512). It includes the patch series, kernel configuration, device tree overlay, and a build script that rebuilds the kernel, device tree, and all modules, then verifies each file against the card.
 
-It builds **beebono's ROCKNIX T618 kernel** using the exact setup from beebono's ROCKNIX release `beta-20260818`, with one pocket-ui addition: a device tree overlay that gives every gamepad button pin the pull-up configuration stock Android uses.
+It builds **beebono's ROCKNIX T618 kernel** using the exact setup from beebono's ROCKNIX release `beta-20260818`, with two pocket-ui additions: a device tree overlay that gives every gamepad button pin the pull-up configuration stock Android uses and four Wi-Fi modules rebuilt with newer Wi-Fi driver code (patches `0012`-`0021`).
 
 ## What Is on the Card
 
@@ -14,14 +14,14 @@ It builds **beebono's ROCKNIX T618 kernel** using the exact setup from beebono's
 | :--- | :--- | :--- |
 | `KERNEL` (FAT partition) | Arm64 `Image`, Linux `7.1.0-rc1`, with ROCKNIX's initramfs built in | `beebono/linux-mainline-sprd` + `patches/series` + `configs/rgrotate_defconfig` |
 | `device_trees/ums512-rg-rotate.dtb` (FAT partition) | RG Rotate device tree | beebono's tree from the same source, plus `dts/rgrotate-joypad-pulls.dtso` |
-| `usr/lib/kernel-overlays/base/lib/modules/7.1.0-rc1/` (in `SYSTEM`) | 298 in-tree modules and `mali-bifrost/mali_kbase.ko` | Same tree; `mali_kbase.ko` from `beebono/mali_kbase` |
+| `usr/lib/kernel-overlays/base/lib/modules/7.1.0-rc1/` (in `SYSTEM`) | 298 in-tree modules and `mali-bifrost/mali_kbase.ko` | Same tree; `wcn_bsp.ko`, `sc23xx_wlan.ko`, `sc23xx_wlan_sdio.ko`, and `sc23xx_wlan_sipc.ko` with the Wi-Fi patches; `mali_kbase.ko` from `beebono/mali_kbase` |
 
 `expected/card.sha256` lists the SHA-256 checksum of each shipped file.
 
 ## Base Kernel Version
 
 - **Kernel tree**: [`beebono/linux-mainline-sprd`](https://github.com/beebono/linux-mainline-sprd) commit `464b3e7bf45bb300e190339977abba36c8078e1f` (Linux 7.1.0-rc1 with Unisoc UMS512 support and the RG Rotate device tree). `scripts/build.sh` downloads GitHub's archive of that commit (SHA-256 `a60f023990f9f44c129d770b8c41774c28aa57269ff6f1e60c9ecf8f3f36b2d3`).
-- **Patch series**: 11 patches in `patches/series`, matching beebono's ROCKNIX build (8 from ROCKNIX's `linux` package and 3 RG Rotate patches from beebono). Each carries an `Origin:` trailer; see [CREDITS.md](CREDITS.md).
+- **Patch series**: 21 patches in `patches/series`: `0001`-`0011` match beebono's ROCKNIX build (8 from ROCKNIX's `linux` package and 3 RG Rotate patches from beebono), and `0012`-`0021` are the Wi-Fi backport (below). Each carries an `Origin:` trailer; see [CREDITS.md](CREDITS.md).
 - **Configuration**: `configs/rgrotate_defconfig` matches the configuration built into the shipped `KERNEL` (`/proc/config.gz`) byte for byte.
 - **GPU driver**: [`beebono/mali_kbase`](https://github.com/beebono/mali_kbase) commit `3248d9d67ca16376e094bb73a0e1e54b153fc8a7` (Arm Mali Bifrost r54p2), built the same way as ROCKNIX's `mali-bifrost` package.
 - **Release string**: `Linux version 7.1.0-rc1 (@8d05f28f7fef) (aarch64-rocknix-linux-gnu-gcc-15.2.0 (GCC) 15.2.0, GNU ld (GNU Binutils) 2.47.20260726) #1 SMP PREEMPT Tue Aug 18 10:57:15 UTC 2026`
@@ -29,6 +29,10 @@ It builds **beebono's ROCKNIX T618 kernel** using the exact setup from beebono's
 ## Gamepad Pull-Up Overlay
 
 Without this overlay, D-pad LEFT, D-pad RIGHT, A, X, and SELECT have no pull-up at all, and START has one only during sleep. On those lines, pressing D-pad LEFT causes D-pad RIGHT to fire for 40 to 70 ms. `dts/rgrotate-joypad-pulls.dtso` gives every gamepad button pin the same configuration stock Android uses: a 20k pull-up, and an input with pull-up during sleep (except D-pad LEFT, which has no sleep pull-up, matching stock). The card's `ums512-rg-rotate.dtb` is beebono's device tree with this overlay applied via `fdtoverlay`; nothing else in the tree changes.
+
+## The Wi-Fi Backport
+
+Patches `0012`-`0021` change only `drivers/net/wireless/unisoc` and `drivers/net/wireless/sprdwcn`, which build as modules, so `KERNEL` stays beebono's byte for byte. `0012` brings the Wi-Fi driver changes of `thwonp/linux-mainline-sprd` (Linux 7.2) to this 7.1 tree; `0013`-`0021` are pocket-ui's Wi-Fi patches from the RG556 kernel, which uses the same SC2355 driver (TCP ACK filtering, receive through threaded NAPI with GRO, batched transmit without a copy, and more).
 
 ## Building from Source
 
@@ -129,7 +133,6 @@ The Wi-Fi regulatory database is not one of them: it comes from upstream `wirele
 ## Known Pre-Alpha Issues
 
 - **Standby**: draws more power than stock Android (a full battery lasts about two days asleep).
-- **Wi-Fi**: transfers from the handheld to other computers are slow.
 - **Recovery mode**: holding Volume Down while powering on starts ROCKNIX's recovery mode from the initramfs, which exposes internal storage as writable to a connected computer. Please do not use it with this card.
 
 ## License and Credits

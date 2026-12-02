@@ -1,0 +1,543 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robby Czesany <239660374+robbyczgw-cla@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 15:54:58 +0100
+Subject: [PATCH] wifi: sc23xx/sdiohal: keep the SDIO bus untouched across
+ system sleep
+
+RG556 (UMS9620, s2idle) panicked after 132 s of a 180 s freeze: the
+sc23xx-tx kthread is not freezable, ran in suspend-to-idle, wrote a data
+frame (sdiohal_list_direct_write), waited 2 x 50 s in
+sdiohal_resume_check() and then went on anyway, reading a register of the
+clock-gated SDHCI host -> synchronous external abort.
+
+sc23xx (unisoc/sdio.c, txrx.c):
+- The data TX thread is freezable (set_freezable + wait_event_freezable),
+  as beebono 7651e5c25 did for sdiohal's own TX thread.
+- Like the vendor sc2355 tx_work_queue() (no TX unless suspend_mode is
+  RESUMED), it does not send while bus_down is set; frames stay queued and
+  power_notify kicks the thread after the resume handshake.
+- power_notify detaches the netdevs before the suspend handshake and
+  attaches them after the resume one (or when the suspend handshake fails),
+  so no new data frame is queued while the bus is down. sc23xx_netif_tx()
+  no longer wakes the queues of a detached netdev.
+
+sdiohal:
+- sdiohal_resume_check() returns -EBUSY when the bus is still suspended
+  after the timeout; every bus accessor and the direct write then return
+  without touching the host. After one timeout further calls fail at once
+  until sdiohal_resume() (slp_mgr_wakeup retries in a loop). The TX and
+  RX threads wait for the resume instead.
+- The PUB_INT thread (IRQF_NO_SUSPEND line, can fire in s2idle) waits
+  for the resume before reading the status: a failed read plus
+  re-enabling the still-high level IRQ would spin until resume.
+- The suspend failure path that sets flag_resume back also wakes the
+  waiters; the timed-out flag is cleared race-free against a resume.
+
+Origin: derived (beebono/linux-mainline-sprd @ 7651e5c25 & weikaizhi4/android_kernel_ums9620 (sc2355))
+Signed-off-by: Robby Czesany <239660374+robbyczgw-cla@users.noreply.github.com>
+
+[pocket-ui T618 port: context-only, thwonp 8dd3fac956 unisoc/sdio.c has no <linux/firmware.h>; freezer.h include placed before kthread.h. Logic hunks unchanged.]
+---
+ drivers/net/wireless/sprdwcn/sdio/sdiohal.h   |  4 +-
+ .../wireless/sprdwcn/sdio/sdiohal_common.c    | 55 +++++++++++++----
+ .../net/wireless/sprdwcn/sdio/sdiohal_main.c  | 54 +++++++++++++----
+ .../net/wireless/sprdwcn/sdio/sdiohal_rx.c    |  5 +-
+ .../net/wireless/sprdwcn/sdio/sdiohal_tx.c    |  8 ++-
+ drivers/net/wireless/sprdwcn/sleep/sdio_int.c | 13 ++++
+ drivers/net/wireless/unisoc/sc23xx.h          |  1 +
+ drivers/net/wireless/unisoc/sdio.c            | 59 ++++++++++++++++---
+ drivers/net/wireless/unisoc/txrx.c            | 31 +++++++++-
+ 9 files changed, 196 insertions(+), 34 deletions(-)
+
+diff --git a/drivers/net/wireless/sprdwcn/sdio/sdiohal.h b/drivers/net/wireless/sprdwcn/sdio/sdiohal.h
+index 16e05261a..bc53b2730 100644
+--- a/drivers/net/wireless/sprdwcn/sdio/sdiohal.h
++++ b/drivers/net/wireless/sprdwcn/sdio/sdiohal.h
+@@ -252,6 +252,8 @@ struct sdiohal_data_t {
+ 	spinlock_t tx_spinlock;
+ 	spinlock_t rx_spinlock;
+ 	atomic_t flag_resume;
++	/* a resume_check timed out: fail at once until the next resume */
++	atomic_t resume_timed_out;
+ 	atomic_t tx_mbuf_num;
+ 	atomic_t xmit_cnt;
+ 	bool exit_flag;
+@@ -350,7 +352,7 @@ void sdiohal_cp_rx_sleep(enum slp_subsys subsys);
+ void sdiohal_cp_rx_wakeup(enum slp_subsys subsys);
+ 
+ bool sdiohal_is_resumed(bool important);
+-void sdiohal_resume_check(void);
++int sdiohal_resume_check(void);
+ void sdiohal_op_enter(void);
+ void sdiohal_op_leave(void);
+ void sdiohal_sdma_enter(void);
+diff --git a/drivers/net/wireless/sprdwcn/sdio/sdiohal_common.c b/drivers/net/wireless/sprdwcn/sdio/sdiohal_common.c
+index 3679d8461..86f1edb61 100644
+--- a/drivers/net/wireless/sprdwcn/sdio/sdiohal_common.c
++++ b/drivers/net/wireless/sprdwcn/sdio/sdiohal_common.c
+@@ -363,6 +363,7 @@ static void sdiohal_waitqueue_init(void)
+ 	struct sdiohal_data_t *p_data = sdiohal_get_data();
+ 
+ 	init_waitqueue_head(&p_data->resume_waitq);
++	atomic_set(&p_data->resume_timed_out, 0);
+ }
+ 
+ /* for callback */
+@@ -485,23 +486,54 @@ bool sdiohal_is_resumed(bool important)
+ 	return !!atomic_read(&p_data->flag_resume);
+ }
+ 
+-void sdiohal_resume_check(void)
++/*
++ * Wait for the SDIO function to be resumed before touching the bus.
++ *
++ * Returns 0 once the bus is resumed. Returns -EBUSY if it is still suspended
++ * after SDIOHAL_RESUME_TIMEOUT (or the wait was killed): the caller must then
++ * NOT touch the host. The vendor version only WARNed and went on, so a
++ * caller that ran while the system sat in suspend-to-idle read a register
++ * of the clock-gated SDHCI controller -> synchronous external abort (RG556
++ * 28.11., sc23xx-tx after 132 s in s2idle). After one timeout every further
++ * call fails at once until sdiohal_resume(), so retry loops such as
++ * slp_mgr_wakeup() do not wait 50 s per iteration.
++ */
++int sdiohal_resume_check(void)
+ {
+ 	struct sdiohal_data_t *p_data = sdiohal_get_data();
+-	long ret = -1;
+-	bool show = false;
++	long ret;
+ 
+-	if (!atomic_read(&p_data->flag_resume)) {
+-		show = true;
+-		pr_err("Operate SDIO bus after suspend");
+-		dump_stack();
++	if (atomic_read(&p_data->flag_resume))
++		return 0;
++
++	if (atomic_read(&p_data->resume_timed_out)) {
++		pr_err_ratelimited("SDIO bus still suspended, %ps not sent\n",
++				   __builtin_return_address(0));
++		return -EBUSY;
+ 	}
++
++	pr_err("Operate SDIO bus after suspend");
++	dump_stack();
++
+ 	ret = wait_event_killable_timeout(p_data->resume_waitq, atomic_read(&p_data->flag_resume),
+ 			msecs_to_jiffies(SDIOHAL_RESUME_TIMEOUT));
+-	WARN(!ret, "timeout(%lu s) for system resume", SDIOHAL_RESUME_TIMEOUT / MSEC_PER_SEC);
++	if (ret <= 0 && !atomic_read(&p_data->flag_resume)) {
++		atomic_set(&p_data->resume_timed_out, 1);
++		/* pairs with smp_mb() in sdiohal_resume(): a resume racing the
++		 * timeout must not leave the flag set for the next sleep */
++		smp_mb();
++		if (atomic_read(&p_data->flag_resume)) {
++			atomic_set(&p_data->resume_timed_out, 0);
++			return 0;
++		}
++		WARN(1, "timeout(%lu s) for system resume, bus left alone",
++		     SDIOHAL_RESUME_TIMEOUT / MSEC_PER_SEC);
++		return -EBUSY;
++	}
+ 
+-	if (show)
++	if (ret > 0)
+ 		pr_info("resume time:%ums\n", SDIOHAL_RESUME_TIMEOUT - jiffies_to_msecs(ret));
++	return 0;
+ }
+ 
+ void sdiohal_op_enter(void)
+@@ -1304,7 +1336,10 @@ int sdiohal_list_direct_write(int channel, struct mbuf_t *head,
+ 		return -ENODEV;
+ 
+ 	sdiohal_lock_tx_ws();
+-	sdiohal_resume_check();
++	if (sdiohal_resume_check()) {
++		sdiohal_unlock_tx_ws();
++		return -EBUSY;
++	}
+ 	sdiohal_cp_tx_wakeup(PACKER_DT_TX);
+ 	sdiohal_tx_fill_puh(channel, head, tail, num);
+ 
+diff --git a/drivers/net/wireless/sprdwcn/sdio/sdiohal_main.c b/drivers/net/wireless/sprdwcn/sdio/sdiohal_main.c
+index 7e5dd0bbb..525d40408 100644
+--- a/drivers/net/wireless/sprdwcn/sdio/sdiohal_main.c
++++ b/drivers/net/wireless/sprdwcn/sdio/sdiohal_main.c
+@@ -121,7 +121,10 @@ int sdiohal_sdio_pt_write(unsigned char *src, unsigned int datalen)
+ 	if (sdiohal_card_lock(p_data))
+ 		return -ENODEV;
+ 
+-	sdiohal_resume_check();
++	if (sdiohal_resume_check()) {
++		sdiohal_card_unlock(p_data);
++		return -EBUSY;
++	}
+ 	sdiohal_op_enter();
+ 	sdio_claim_host(p_data->sdio_func[FUNC_1]);
+ 	ret = sdio_writesb(p_data->sdio_func[FUNC_1],
+@@ -165,7 +168,10 @@ int sdiohal_sdio_pt_read(unsigned char *src, unsigned int datalen)
+ 	if (sdiohal_card_lock(p_data))
+ 		return -ENODEV;
+ 
+-	sdiohal_resume_check();
++	if (sdiohal_resume_check()) {
++		sdiohal_card_unlock(p_data);
++		return -EBUSY;
++	}
+ 	sdiohal_op_enter();
+ 	sdio_claim_host(p_data->sdio_func[FUNC_1]);
+ 	ret = sdio_readsb(p_data->sdio_func[FUNC_1], src,
+@@ -335,7 +341,10 @@ int sdiohal_adma_pt_write(struct sdiohal_list_t *data_list)
+ 	if (sdiohal_card_lock(p_data))
+ 		return -ENODEV;
+ 
+-	sdiohal_resume_check();
++	if (sdiohal_resume_check()) {
++		sdiohal_card_unlock(p_data);
++		return -EBUSY;
++	}
+ 	sdiohal_op_enter();
+ 	ret = sdiohal_config_packer_chain(data_list,
+ 					  p_data->sdio_func[FUNC_1],
+@@ -379,7 +388,10 @@ int sdiohal_adma_pt_read(struct sdiohal_list_t *data_list)
+ 	if (sdiohal_card_lock(p_data))
+ 		return -ENODEV;
+ 
+-	sdiohal_resume_check();
++	if (sdiohal_resume_check()) {
++		sdiohal_card_unlock(p_data);
++		return -EBUSY;
++	}
+ 	sdiohal_op_enter();
+ 	ret = sdiohal_config_packer_chain(data_list,
+ 					  p_data->sdio_func[FUNC_1],
+@@ -541,7 +553,10 @@ int sdiohal_writel(unsigned int system_addr, void *buf)
+ 	if (sdiohal_card_lock(p_data))
+ 		return -ENODEV;
+ 
+-	sdiohal_resume_check();
++	if (sdiohal_resume_check()) {
++		sdiohal_card_unlock(p_data);
++		return -EBUSY;
++	}
+ 	sdiohal_cp_tx_wakeup(DT_WRITEL);
+ 	sdiohal_op_enter();
+ 
+@@ -579,7 +594,10 @@ int sdiohal_readl(unsigned int system_addr, void *buf)
+ 	if (sdiohal_card_lock(p_data))
+ 		return -ENODEV;
+ 
+-	sdiohal_resume_check();
++	if (sdiohal_resume_check()) {
++		sdiohal_card_unlock(p_data);
++		return -EBUSY;
++	}
+ 	sdiohal_cp_rx_wakeup(DT_READL);
+ 	sdiohal_op_enter();
+ 	ret = sdiohal_dt_set_addr(system_addr);
+@@ -646,7 +664,10 @@ int sdiohal_dt_write(unsigned int system_addr,
+ 	if (sdiohal_card_lock(p_data))
+ 		return -ENODEV;
+ 
+-	sdiohal_resume_check();
++	if (sdiohal_resume_check()) {
++		sdiohal_card_unlock(p_data);
++		return -EBUSY;
++	}
+ 	sdiohal_cp_tx_wakeup(DT_WRITE);
+ 	sdiohal_op_enter();
+ 
+@@ -697,7 +718,10 @@ int sdiohal_dt_read(unsigned int system_addr, void *buf,
+ 	if (sdiohal_card_lock(p_data))
+ 		return -ENODEV;
+ 
+-	sdiohal_resume_check();
++	if (sdiohal_resume_check()) {
++		sdiohal_card_unlock(p_data);
++		return -EBUSY;
++	}
+ 	sdiohal_cp_rx_wakeup(DT_READ);
+ 	sdiohal_op_enter();
+ 	ret = sdiohal_dt_set_addr(system_addr);
+@@ -745,7 +769,10 @@ int sdiohal_aon_readb(unsigned int addr, unsigned char *val)
+ 	if (sdiohal_card_lock(p_data))
+ 		return -1;
+ 
+-	sdiohal_resume_check();
++	if (sdiohal_resume_check()) {
++		sdiohal_card_unlock(p_data);
++		return -EBUSY;
++	}
+ 	sdiohal_op_enter();
+ 	sdio_claim_host(p_data->sdio_func[FUNC_0]);
+ 	reg_val = sdio_readb(p_data->sdio_func[FUNC_0], addr, &err);
+@@ -766,7 +793,10 @@ int sdiohal_aon_writeb(unsigned int addr, unsigned char val)
+ 	if (sdiohal_card_lock(p_data))
+ 		return -1;
+ 
+-	sdiohal_resume_check();
++	if (sdiohal_resume_check()) {
++		sdiohal_card_unlock(p_data);
++		return -EBUSY;
++	}
+ 	sdiohal_op_enter();
+ 	sdio_claim_host(p_data->sdio_func[FUNC_0]);
+ 	sdio_writeb(p_data->sdio_func[FUNC_0], val, addr, &err);
+@@ -1056,6 +1086,8 @@ static int sdiohal_suspend(struct device *dev)
+     }
+     atomic_set(&p_data->flag_suspending, 1);
+     atomic_set(&p_data->flag_resume, 1);
++    /* the bus stays up: release threads that wait for the resume */
++    wake_up_all(&p_data->resume_waitq);
+ 
+ power_notify:
+ 	for (chn = chn - 1; chn >= 0; chn--) {
+@@ -1091,6 +1123,8 @@ static int sdiohal_resume(struct device *dev)
+ 		func->card->host->pm_flags &= ~MMC_PM_KEEP_POWER;
+ 	}
+ 
++	atomic_set(&p_data->resume_timed_out, 0);
++	smp_mb();	/* pairs with sdiohal_resume_check() */
+ 	atomic_set(&p_data->flag_resume, 1);
+ 	mdbg_device_lock_notify();
+ 	wake_up_all(&p_data->resume_waitq);
+diff --git a/drivers/net/wireless/sprdwcn/sdio/sdiohal_rx.c b/drivers/net/wireless/sprdwcn/sdio/sdiohal_rx.c
+index c38c7eace..98135c1b4 100644
+--- a/drivers/net/wireless/sprdwcn/sdio/sdiohal_rx.c
++++ b/drivers/net/wireless/sprdwcn/sdio/sdiohal_rx.c
+@@ -227,7 +227,10 @@ int sdiohal_rx_thread(void *data)
+ 		sdiohal_pr_perf("rx sch time:%ld\n",
+ 			(long)(p_data->tm_end_irq - p_data->tm_begin_irq));
+ 
+-		sdiohal_resume_check();
++		/* still suspended after the timeout: wait for the resume, bus untouched */
++		while (sdiohal_resume_check())
++			wait_event_interruptible(p_data->resume_waitq,
++						 atomic_read(&p_data->flag_resume));
+ 		sdiohal_cp_rx_wakeup(PACKER_RX);
+ 
+ read_again:
+diff --git a/drivers/net/wireless/sprdwcn/sdio/sdiohal_tx.c b/drivers/net/wireless/sprdwcn/sdio/sdiohal_tx.c
+index 402b819f6..dd04b9ec7 100644
+--- a/drivers/net/wireless/sprdwcn/sdio/sdiohal_tx.c
++++ b/drivers/net/wireless/sprdwcn/sdio/sdiohal_tx.c
+@@ -88,7 +88,13 @@ int sdiohal_tx_thread(void *data)
+ 				(long)(p_data->tm_end_sch - p_data->tm_begin_sch));
+ 
+ 		sdiohal_lock_tx_ws();
+-		sdiohal_resume_check();
++		/* still suspended after the timeout: wait for the resume, bus untouched */
++		while (sdiohal_resume_check()) {
++			sdiohal_unlock_tx_ws();
++			wait_event_freezable(p_data->resume_waitq,
++					     atomic_read(&p_data->flag_resume));
++			sdiohal_lock_tx_ws();
++		}
+ 
+ 		/* wakeup cp */
+ 		sdiohal_cp_tx_wakeup(PACKER_TX);
+diff --git a/drivers/net/wireless/sprdwcn/sleep/sdio_int.c b/drivers/net/wireless/sprdwcn/sleep/sdio_int.c
+index 5616e14d0..e3dbee0c2 100755
+--- a/drivers/net/wireless/sprdwcn/sleep/sdio_int.c
++++ b/drivers/net/wireless/sprdwcn/sleep/sdio_int.c
+@@ -83,6 +83,7 @@ unsigned char reg_test = '\0';
+ int reg_test_cnt = 0;
+ static int pub_int_handle_thread(void *data)
+ {
++	struct sdiohal_data_t *p_data;
+ 	union PUB_INT_STS0_REG pub_int_sts0 = {0};
+ 	int bit_num, ret;
+ 
+@@ -90,6 +91,18 @@ static int pub_int_handle_thread(void *data)
+ 	while (!kthread_should_stop()) {
+ 		wait_for_completion(&(sdio_int.pub_int_completion));
+ 
++		/*
++		 * The line is IRQF_NO_SUSPEND, so the CP can raise it while the
++		 * SDIO bus is suspended (s2idle). Reading the status then would
++		 * hit the suspended host; and failing the read, then re-enabling
++		 * the still-high level IRQ, spins until resume. Handle it after
++		 * the resume instead, bus untouched (the IRQ stays disabled).
++		 */
++		p_data = sdiohal_get_data();
++		if (p_data)
++			wait_event_interruptible(p_data->resume_waitq,
++						 atomic_read(&p_data->flag_resume));
++
+ 		ret = sprdwcn_bus_aon_readb(sdio_int.pub_int_sts0,
+ 			&(pub_int_sts0.reg));
+ 		/* sdio cmd52 fail, it should be chip power off */
+diff --git a/drivers/net/wireless/unisoc/sc23xx.h b/drivers/net/wireless/unisoc/sc23xx.h
+index a918f8590..bbf675f97 100644
+--- a/drivers/net/wireless/unisoc/sc23xx.h
++++ b/drivers/net/wireless/unisoc/sc23xx.h
+@@ -196,6 +196,7 @@ static inline bool sc23xx_tx_credit_ready(struct sc23xx_dev *sdev)
+ 
+ /* Wake (or stop) the netdev TX queues of every open interface. */
+ void sc23xx_netif_tx(struct sc23xx_dev *sdev, bool wake);
++void sc23xx_netif_device(struct sc23xx_dev *sdev, bool attach);
+ 
+ static inline u16 sc23xx_tx_seq_info(struct sc23xx_dev *sdev, int color)
+ {
+diff --git a/drivers/net/wireless/unisoc/sdio.c b/drivers/net/wireless/unisoc/sdio.c
+index a636025a5..917c97ce8 100644
+--- a/drivers/net/wireless/unisoc/sdio.c
++++ b/drivers/net/wireless/unisoc/sdio.c
+@@ -8,6 +8,7 @@
+  * Copyright (C) 2021-2022 Unisoc (Shanghai) Technologies Co. Ltd
+  */
+ 
++#include <linux/freezer.h>
+ #include <linux/kthread.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+@@ -238,6 +239,17 @@ static int sc23xx_sdio_data_tx_thread(void *data)
+ 	struct sc23xx_dev *sdev = &priv->sdev;
+ 	struct sk_buff *skb;
+ 
++	/*
++	 * kthreads are PF_NOFREEZE by default. Unfrozen, this thread was woken
++	 * in suspend-to-idle (RG556, s2idle: CPUs only in WFI, kthreads still
++	 * run), wrote to the suspended bus, blocked 2 x 50 s in
++	 * sdiohal_resume_check() and then touched the clock-gated SDHCI host
++	 * -> synchronous external abort. Freezable like sdiohal's own TX
++	 * thread (beebono 7651e5c25); every wait below is a freezable one, and
++	 * no lock or wake source is held across them.
++	 */
++	set_freezable();
++
+ 	while (!kthread_should_stop()) {
+ 		/*
+ 		 * Only declare the host idle when the backlog is genuinely
+@@ -255,13 +267,25 @@ static int sc23xx_sdio_data_tx_thread(void *data)
+ 			sdev->pwr_state = SC23XX_PWR_HOST_IDLE;
+ 			mutex_unlock(&sdev->pwr_state_lock);
+ 
+-			wait_event_interruptible(priv->data_tx_wait,
+-						 !skb_queue_empty(&priv->data_txq) ||
+-						 kthread_should_stop());
++			wait_event_freezable(priv->data_tx_wait,
++					     !skb_queue_empty(&priv->data_txq) ||
++					     kthread_should_stop());
+ 			if (kthread_should_stop())
+ 				break;
+ 		}
+ 
++		/*
++		 * Like the vendor tx_work_queue() (no TX unless suspend_mode is
++		 * RESUMED): from the suspend handshake to the resume one keep
++		 * the frames queued and leave the bus alone. power_notify kicks
++		 * us when the bus is back.
++		 */
++		wait_event_freezable(priv->data_tx_wait,
++				     !READ_ONCE(sc23xx_sdio_bus_down) ||
++				     kthread_should_stop());
++		if (kthread_should_stop())
++			break;
++
+ 		/*
+ 		 * We have frames to send: bring the firmware's data subsystem
+ 		 * back up before touching the data port. If we acked a power-down
+@@ -286,13 +310,15 @@ static int sc23xx_sdio_data_tx_thread(void *data)
+ 		 * is non-empty and only this thread drains it, so credit
+ 		 * readiness is the only thing left to wait on.
+ 		 */
+-		wait_event_interruptible(priv->data_tx_wait,
+-					 sc23xx_tx_credit_ready(sdev) ||
+-					 kthread_should_stop());
++		wait_event_freezable(priv->data_tx_wait,
++				     sc23xx_tx_credit_ready(sdev) ||
++				     READ_ONCE(sc23xx_sdio_bus_down) ||
++				     kthread_should_stop());
+ 		if (kthread_should_stop())
+ 			break;
+ 
+-		while ((skb = skb_dequeue(&priv->data_txq))) {
++		while (!READ_ONCE(sc23xx_sdio_bus_down) &&
++		       (skb = skb_dequeue(&priv->data_txq))) {
+ 			if (!sc23xx_sdio_send_data_frame(sdev, skb)) {
+ 				/*
+ 				 * Out of credit: put the frame back at the head
+@@ -636,8 +662,21 @@ static int sc23xx_sdio_power_notify(int chn, int notify)
+ 	if (!priv)
+ 		return 0;
+ 
+-	if (!suspend)
++	/*
++	 * Order. Suspend: netdevs detached (no new data frames), then the
++	 * firmware handshake, then bus_down (the TX thread is frozen by now
++	 * and parks on bus_down should it ever run). Resume: sdiohal has
++	 * already marked the bus resumed; clear bus_down, do the handshake,
++	 * attach the netdevs and kick the TX thread for what stayed queued
++	 * (it runs once tasks are thawed). A failed suspend handshake aborts
++	 * the suspend without a resume call for this channel, so undo the
++	 * detach here.
++	 */
++	if (suspend) {
++		sc23xx_netif_device(&priv->sdev, false);
++	} else {
+ 		WRITE_ONCE(sc23xx_sdio_bus_down, false);
++	}
+ 	ret = sc23xx_set_suspend(&priv->sdev, suspend);
+ 	if (suspend && !ret)
+ 		WRITE_ONCE(sc23xx_sdio_bus_down, true);
+@@ -645,6 +684,10 @@ static int sc23xx_sdio_power_notify(int chn, int notify)
+ 		dev_warn(&priv->pdev->dev,
+ 			 "chn %d %s handshake failed: %d\n", chn,
+ 			 suspend ? "suspend" : "resume", ret);
++	if (!suspend || ret) {
++		sc23xx_netif_device(&priv->sdev, true);
++		wake_up(&priv->data_tx_wait);
++	}
+ 
+ 	return ret;
+ }
+diff --git a/drivers/net/wireless/unisoc/txrx.c b/drivers/net/wireless/unisoc/txrx.c
+index 0483aa27d..f181a8451 100644
+--- a/drivers/net/wireless/unisoc/txrx.c
++++ b/drivers/net/wireless/unisoc/txrx.c
+@@ -166,16 +166,41 @@ void sc23xx_netif_tx(struct sc23xx_dev *sdev, bool wake)
+ 	for (i = 0; i < SC23XX_VIF_NUM; i++) {
+ 		vif = srcu_dereference(sdev->vif[i], &sdev->vif_srcu);
+ 		if (vif && test_bit(SC23XX_FLAG_OPENED, &vif->flags)) {
+-			if (wake)
+-				netif_wake_queue(vif->wdev.netdev);
+-			else
++			if (!wake)
+ 				netif_stop_queue(vif->wdev.netdev);
++			/* detached across system sleep: attach wakes it */
++			else if (netif_device_present(vif->wdev.netdev))
++				netif_wake_queue(vif->wdev.netdev);
+ 		}
+ 	}
+ 	srcu_read_unlock(&sdev->vif_srcu, idx);
+ }
+ EXPORT_SYMBOL_GPL(sc23xx_netif_tx);
+ 
++/*
++ * System sleep: detach every interface's netdev (stops all its TX queues, the
++ * stack keeps frames in the qdisc and the TX watchdog leaves it alone) so no
++ * data frame reaches the transport while the bus is down; attach on resume.
++ */
++void sc23xx_netif_device(struct sc23xx_dev *sdev, bool attach)
++{
++	struct sc23xx_vif *vif;
++	int i, idx;
++
++	idx = srcu_read_lock(&sdev->vif_srcu);
++	for (i = 0; i < SC23XX_VIF_NUM; i++) {
++		vif = srcu_dereference(sdev->vif[i], &sdev->vif_srcu);
++		if (!vif || !vif->wdev.netdev)
++			continue;
++		if (attach)
++			netif_device_attach(vif->wdev.netdev);
++		else
++			netif_device_detach(vif->wdev.netdev);
++	}
++	srcu_read_unlock(&sdev->vif_srcu, idx);
++}
++EXPORT_SYMBOL_GPL(sc23xx_netif_device);
++
+ /* Called with tx_buf_lock held */
+ static void sc23xx_allow_tx(struct sc23xx_dev *sdev, bool allow)
+ {

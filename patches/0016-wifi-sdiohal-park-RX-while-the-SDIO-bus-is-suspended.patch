@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robby Czesany <239660374+robbyczgw-cla@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 15:08:49 +0100
+Subject: [PATCH] wifi: sdiohal: park RX while the SDIO bus is suspended
+
+Keep RX available for firmware PM replies during device suspend and resume. If an IRQ reaches the RX thread while flag_resume is clear, wait without a timer or bus access. Retain the pending RX work and use the existing wakeup on normal resume and suspend rollback.
+
+Origin: ours (pocket-ui RG556 SDIO suspend RX parking)
+Signed-off-by: Robby Czesany <239660374+robbyczgw-cla@users.noreply.github.com>
+---
+ drivers/net/wireless/sprdwcn/sdio/sdiohal_rx.c | 11 +++++++----
+ 1 file changed, 7 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/net/wireless/sprdwcn/sdio/sdiohal_rx.c b/drivers/net/wireless/sprdwcn/sdio/sdiohal_rx.c
+index 98135c1b4..b63976591 100644
+--- a/drivers/net/wireless/sprdwcn/sdio/sdiohal_rx.c
++++ b/drivers/net/wireless/sprdwcn/sdio/sdiohal_rx.c
+@@ -227,10 +227,13 @@ int sdiohal_rx_thread(void *data)
+ 		sdiohal_pr_perf("rx sch time:%ld\n",
+ 			(long)(p_data->tm_end_irq - p_data->tm_begin_irq));
+ 
+-		/* still suspended after the timeout: wait for the resume, bus untouched */
+-		while (sdiohal_resume_check())
+-			wait_event_interruptible(p_data->resume_waitq,
+-						 atomic_read(&p_data->flag_resume));
++		/*
++		 * RX delivers the firmware's PM command replies, so it must
++		 * run during the device suspend and resume handshakes. Once
++		 * sdiohal_suspend() closes the bus, keep the pending IRQ and
++		 * sleep until the bus is available again.
++		 */
++		wait_event(p_data->resume_waitq, atomic_read(&p_data->flag_resume));
+ 		sdiohal_cp_rx_wakeup(PACKER_RX);
+ 
+ read_again:

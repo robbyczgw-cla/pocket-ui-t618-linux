@@ -9,3 +9,14 @@
 0009-input-touchscreen-goodix-usability-fixes.patch
 0010-battery-name.patch
 0011-rg-rotate-led-names.patch
+# Wi-Fi backport (kernel 7.2.9's Wi-Fi code as modules for 7.1.0-rc1)
+0012-wifi-thwonp-rotate-fixes-wifi-code-on-7.1.patch
+0013-wifi-sc23xx-report-signal-and-bitrate-via-get_statio.patch
+0014-wifi-sc23xx-sdio-drop-queued-TCP-ACKs-that-a-newer-A.patch
+0015-wifi-sc23xx-sdiohal-keep-the-SDIO-bus-untouched-acro.patch
+0016-wifi-sdiohal-park-RX-while-the-SDIO-bus-is-suspended.patch
+0017-wifi-sc23xx-fire-and-forget-disable-firmware-roaming.patch
+0018-wifi-sc23xx-deliver-RX-data-via-threaded-NAPI-and-GR.patch
+0019-wifi-sc23xx-reorder-do-not-push-the-hole-timeout-out.patch
+0020-wifi-sc23xx-sdio-run-the-data-TX-thread-at-nice-20-l.patch
+0021-wifi-sc23xx-sdio-send-data-frames-in-batches-without.patch

@@ -1,0 +1,222 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robby Czesany <239660374+robbyczgw-cla@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 23:03:13 +0100
+Subject: [PATCH] wifi: sc23xx: sdio: drop queued TCP ACKs that a newer ACK
+ supersedes
+
+During a download the host sends a pure TCP ACK for every one or two
+received segments. Each one costs a TX credit and a slot in the data
+write, and while the TX backlog waits for credit (the firmware grants
+credit in bursts) several ACKs of the same flow pile up, each of them
+made redundant by the next cumulative one.
+
+When a pure ACK is queued, look back through the last 64 queued frames
+for the latest ACK of the same flow; if it is still waiting and the new
+ACK acknowledges strictly more, unlink and free the old one. Nothing is
+delayed: an ACK without a waiting predecessor is sent as soon as the TX
+thread runs. The parse result lives in skb->cb (the driver owns it in
+ndo_start_xmit). Sequence/credit stamping happens at send time, so
+dropping a queued frame does not disturb it. The filter can be switched
+off at runtime for A/B measurements:
+/sys/module/sc23xx_wlan_sdio/parameters/tcp_ack_filter (default on).
+
+Based on: vendor sc2355 (Unisoc 5.4 wlan_combo, same stack as the RG556
+stock sprd_wlan_combo.ko), kernel_modules/kernel5.4/wcn/wlan/wlan_combo/
+sc2355/tcp_ack.c: which ACKs may be dropped (tcp_ack_is_drop(): no
+payload, options only NOP/EOL/timestamp, SACK and others keep the ACK;
+l. 79-129), flow match on addresses and ports (tcp_ack_match(),
+l. 160-183), cumulative-ACK comparison (SPRD_U32_BEFORE), enabled at
+init (l. 508); hook on the TX path (tx.c l. 2296).
+
+Deviations from the template: the vendor holds back up to 12 ACKs per
+flow (SPRD_TCP_ACK_DROP_CNT, common/tcp_ack.h) behind a 5 ms timer and
+marks PSH on RX for quick ACKs (tcp_ack.c l. 271-372); this only drops
+ACKs that are already superseded inside the backlog, so it adds no
+latency and needs no timer or PSH tracking. Stricter drop rule: never
+SYN/FIN/RST/URG/ECE/CWR, and only for a strictly newer ack_seq (the
+vendor's SPRD_U32_BEFORE is <=, which can also drop duplicate ACKs that
+fast retransmit needs).
+
+Origin: derived (weikaizhi4/android_kernel_ums9620 @ dfab7ff34 (sc2355 tcp_ack.c))
+Signed-off-by: Robby Czesany <239660374+robbyczgw-cla@users.noreply.github.com>
+---
+ drivers/net/wireless/unisoc/sdio.c | 146 ++++++++++++++++++++++++++++-
+ 1 file changed, 145 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/wireless/unisoc/sdio.c b/drivers/net/wireless/unisoc/sdio.c
+index 7c7edf115..a636025a5 100644
+--- a/drivers/net/wireless/unisoc/sdio.c
++++ b/drivers/net/wireless/unisoc/sdio.c
+@@ -14,6 +14,8 @@
+ #include <linux/platform_device.h>
+ #include <linux/suspend.h>
+ #include <linux/skbuff.h>
++#include <linux/ip.h>
++#include <net/tcp.h>
+ #include <linux/slab.h>
+ 
+ #include <misc/marlin_platform.h>
+@@ -332,11 +334,142 @@ static int sc23xx_sdio_data_tx_thread(void *data)
+ 	return 0;
+ }
+ 
++/*
++ * TCP ACK filter. A download makes the host send one pure ACK per one or two
++ * received segments; each costs a TX credit and a slot in the data write. A
++ * cumulative ACK makes every older pure ACK of the same flow redundant, so
++ * when a new one is queued while an older one of that flow still waits in
++ * the backlog, the older one is dropped. Nothing is ever delayed: an ACK that
++ * finds no predecessor in the queue goes out as soon as the TX thread runs.
++ *
++ * Which ACKs may go follows the vendor's tcp_ack_is_drop(): no payload, no
++ * options but NOP/EOL/timestamp (SACK and the like carry loss information).
++ * Stricter than the vendor: SYN/FIN/RST/URG/ECE/CWR never, and the new ACK
++ * must acknowledge strictly more than the old one, so duplicate ACKs (fast
++ * retransmit) and pure window updates all go out.
++ */
++static bool tcp_ack_filter = true;
++module_param(tcp_ack_filter, bool, 0644);
++MODULE_PARM_DESC(tcp_ack_filter,
++		 "Drop queued TCP ACKs that a newer queued ACK of the same flow supersedes");
++
++/* how far back from the tail the filter looks for an older ACK */
++#define SC23XX_SDIO_ACK_SCAN		64
++
++struct sc23xx_sdio_ack_cb {
++	__be32 saddr;
++	__be32 daddr;
++	__be16 source;
++	__be16 dest;
++	u32 ack_seq;
++	bool pure_ack;
++};
++
++static_assert(sizeof(struct sc23xx_sdio_ack_cb) <=
++	      sizeof_field(struct sk_buff, cb));
++
++static inline struct sc23xx_sdio_ack_cb *sc23xx_sdio_ack_cb(struct sk_buff *skb)
++{
++	return (struct sc23xx_sdio_ack_cb *)skb->cb;
++}
++
++/* skb->data points at the sc23xx TX data header, the frame at hdr->offset */
++static bool sc23xx_sdio_parse_pure_ack(const struct sk_buff *skb,
++				       struct sc23xx_sdio_ack_cb *ack)
++{
++	const struct sc23xx_tx_data_hdr *hdr = (void *)skb->data;
++	unsigned int off = hdr->offset, ihl, thl;
++	const struct ethhdr *eth;
++	const struct iphdr *iph;
++	const struct tcphdr *th;
++	const u8 *opt;
++	int optlen;
++
++	if (skb->len < off + ETH_HLEN + sizeof(*iph))
++		return false;
++
++	eth = (void *)(skb->data + off);
++	if (eth->h_proto != htons(ETH_P_IP))
++		return false;
++
++	iph = (void *)(eth + 1);
++	ihl = iph->ihl * 4;
++	if (iph->version != 4 || ihl < sizeof(*iph) ||
++	    iph->protocol != IPPROTO_TCP || ip_is_fragment(iph) ||
++	    skb->len < off + ETH_HLEN + ihl + sizeof(*th))
++		return false;
++
++	th = (void *)((const u8 *)iph + ihl);
++	thl = th->doff * 4;
++	if (thl < sizeof(*th) || ntohs(iph->tot_len) != ihl + thl ||
++	    skb->len < off + ETH_HLEN + ihl + thl)
++		return false;	/* carries payload, or truncated */
++
++	if (!th->ack || th->syn || th->fin || th->rst || th->urg ||
++	    th->ece || th->cwr)
++		return false;
++
++	opt = (const u8 *)(th + 1);
++	optlen = thl - sizeof(*th);
++	while (optlen > 0) {
++		if (opt[0] == TCPOPT_EOL)
++			break;
++		if (opt[0] == TCPOPT_NOP) {
++			opt++;
++			optlen--;
++			continue;
++		}
++		if (optlen < 2 || opt[1] < 2 || opt[1] > optlen ||
++		    opt[0] != TCPOPT_TIMESTAMP)
++			return false;
++		optlen -= opt[1];
++		opt += opt[1];
++	}
++
++	ack->saddr = iph->saddr;
++	ack->daddr = iph->daddr;
++	ack->source = th->source;
++	ack->dest = th->dest;
++	ack->ack_seq = ntohl(th->ack_seq);
++	return true;
++}
++
++/* Called with the queue lock held. Returns the superseded ACK, unlinked. */
++static struct sk_buff *sc23xx_sdio_ack_supersede(struct sk_buff_head *q,
++						 const struct sc23xx_sdio_ack_cb *ack)
++{
++	struct sk_buff *pos;
++	int scanned = 0;
++
++	skb_queue_reverse_walk(q, pos) {
++		const struct sc23xx_sdio_ack_cb *old = sc23xx_sdio_ack_cb(pos);
++
++		if (++scanned > SC23XX_SDIO_ACK_SCAN)
++			break;
++		if (!old->pure_ack || old->saddr != ack->saddr ||
++		    old->daddr != ack->daddr || old->source != ack->source ||
++		    old->dest != ack->dest)
++			continue;
++
++		/* only the latest queued ACK of the flow is a candidate */
++		if (!before(old->ack_seq, ack->ack_seq))
++			return NULL;
++
++		__skb_unlink(pos, q);
++		return pos;
++	}
++
++	return NULL;
++}
++
+ /* Called from ndo_start_xmit (softirqs disabled): hand the frame to the TX
+  * thread, which does the sleeping direct-write. */
+ static void sc23xx_sdio_tx_data(struct sc23xx_dev *sdev, struct sk_buff *skb)
+ {
+ 	struct sc23xx_sdio *priv = container_of(sdev, struct sc23xx_sdio, sdev);
++	struct sc23xx_sdio_ack_cb *ack = sc23xx_sdio_ack_cb(skb);
++	struct sk_buff *superseded = NULL;
++	unsigned long flags;
+ 	unsigned int qlen;
+ 
+ 	if (skb_queue_len(&priv->data_txq) >= SC23XX_SDIO_DATA_TXQ_MAX) {
+@@ -346,8 +479,19 @@ static void sc23xx_sdio_tx_data(struct sc23xx_dev *sdev, struct sk_buff *skb)
+ 		return;
+ 	}
+ 
+-	skb_queue_tail(&priv->data_txq, skb);
++	ack->pure_ack = READ_ONCE(tcp_ack_filter) &&
++			sc23xx_sdio_parse_pure_ack(skb, ack);
++
++	spin_lock_irqsave(&priv->data_txq.lock, flags);
++	if (ack->pure_ack)
++		superseded = sc23xx_sdio_ack_supersede(&priv->data_txq, ack);
++	__skb_queue_tail(&priv->data_txq, skb);
+ 	qlen = skb_queue_len(&priv->data_txq);
++	spin_unlock_irqrestore(&priv->data_txq.lock, flags);
++
++	if (superseded)
++		dev_kfree_skb_any(superseded);
++
+ 	wake_up(&priv->data_tx_wait);
+ 
+ 	/*

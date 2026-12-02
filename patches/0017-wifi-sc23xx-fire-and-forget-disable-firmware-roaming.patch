@@ -1,0 +1,297 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robby Czesany <239660374+robbyczgw-cla@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 01:14:23 +0100
+Subject: [PATCH] wifi: sc23xx: fire-and-forget disable firmware roaming on
+ interface open
+
+Send CMD_SET_ROAM_OFFLOAD (type=SET_FLAG=1, len=1, value=0) once at the
+end of sc23xx_open() for STA/P2P_CLIENT interfaces when the firmware
+advertises SC23XX_CAPA_11R_ROAM_OFFLOAD, without waiting for the reply.
+
+Route CMD_SET_ROAM_OFFLOAD replies in sc23xx_rx_msg() to evt_wq instead
+of rsp_q so they can never cause rsp_q mismatches or extend synchronous
+command wait windows. Log the outcome via netdev_info() and expose
+capable/attempts/ok/err/last_ret in /sys/class/net/<ifname>/roam_offload.
+sc23xx_cmd_connect() and WIPHY_FLAG_SUPPORTS_FW_ROAM are untouched: no
+connect latency, no retries on rejection until the next ndo_open.
+
+Origin: ours (pocket-ui RG556 Wi-Fi roaming mitigation)
+Signed-off-by: Robby Czesany <239660374+robbyczgw-cla@users.noreply.github.com>
+---
+ drivers/net/wireless/unisoc/cmd.c      | 81 ++++++++++++++++++++++++++
+ drivers/net/wireless/unisoc/cmd.h      |  1 +
+ drivers/net/wireless/unisoc/protocol.h | 11 ++++
+ drivers/net/wireless/unisoc/sc23xx.h   |  2 +
+ drivers/net/wireless/unisoc/txrx.c     |  9 ++-
+ drivers/net/wireless/unisoc/vif.c      | 31 ++++++++++
+ drivers/net/wireless/unisoc/vif.h      |  5 ++
+ 7 files changed, 138 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/net/wireless/unisoc/cmd.c b/drivers/net/wireless/unisoc/cmd.c
+index 420e2ea73..b07adeb8a 100644
+--- a/drivers/net/wireless/unisoc/cmd.c
++++ b/drivers/net/wireless/unisoc/cmd.c
+@@ -388,6 +388,55 @@ int sc23xx_cmd_wakeup_fw(struct sc23xx_vif *vif)
+ 	return sc23xx_send_cmd_wait(vif->sdev, skb, NULL, 0);
+ }
+ 
++/*
++ * Fire-and-forget: disable autonomous firmware roaming once on interface open.
++ * Never waits for the firmware reply (so it cannot block ndo_open, connect, or
++ * wiphy_lock); the reply is routed to evt_wq in sc23xx_rx_msg() so it never
++ * enters rsp_q or disturbs synchronous commands. Not retried until next open.
++ */
++void sc23xx_cmd_set_roam_offload_async(struct sc23xx_vif *vif, bool enable)
++{
++	struct sc23xx_dev *sdev = vif->sdev;
++	struct sc23xx_req_roam_offload *req;
++	struct sk_buff *skb;
++	int ret;
++
++	skb = sc23xx_cmd_alloc_skb(CMD_SET_ROAM_OFFLOAD, sizeof(*req),
++				   vif->idx);
++	if (!skb) {
++		atomic_set(&vif->roam_offload_last_ret, -ENOMEM);
++		atomic_inc(&vif->roam_offload_err);
++		atomic_inc(&vif->roam_offload_attempts);
++		netdev_info(vif->wdev.netdev,
++			    "disable firmware roaming (SET_FLAG=%u) tx failed: ret=%d\n",
++			    enable ? 1 : 0, -ENOMEM);
++		return;
++	}
++
++	req = skb_put(skb, sizeof(*req));
++	req->type = SC23XX_ROAM_OFFLOAD_SET_FLAG;
++	req->len = 1;
++	req->value = enable ? 1 : 0;
++
++	/* Stamp -EINPROGRESS before TX so an immediate reply cannot be
++	 * overwritten backwards by our own TX path. */
++	atomic_set(&vif->roam_offload_last_ret, -EINPROGRESS);
++	atomic_inc(&vif->roam_offload_attempts);
++
++	mutex_lock(&sdev->cmd_lock);
++	ret = sc23xx_tx_cmd(sdev, skb);
++	dev_kfree_skb(skb);
++	mutex_unlock(&sdev->cmd_lock);
++
++	if (ret) {
++		atomic_set(&vif->roam_offload_last_ret, ret);
++		atomic_inc(&vif->roam_offload_err);
++		netdev_info(vif->wdev.netdev,
++			    "disable firmware roaming (SET_FLAG=%u) tx failed: ret=%d\n",
++			    enable ? 1 : 0, ret);
++	}
++}
++
+ int sc23xx_cmd_connect(struct sc23xx_vif *vif, struct cfg80211_connect_params *sme)
+ {
+ 	struct sc23xx_req_connect *req;
+@@ -1134,6 +1183,8 @@ int sc23xx_get_fw_info(struct sc23xx_dev *sdev)
+ 	wiphy_dbg(sdev->wiphy, "FW version: %d, std: 0x%x, capa: 0x%x\n",
+ 		  le32_to_cpu(info_1->fw_version), fw_std, fw_capa);
+ 
++	sdev->fw_capa = fw_capa;
++
+ 	if (fw_capa & SC23XX_CAPA_MC_FILTER)
+ 		sdev->max_mc_mac_addrs = info_1->max_mc_mac_addrs;
+ 
+@@ -1669,6 +1720,25 @@ int sc23xx_tx_reserve_credit(struct sc23xx_dev *sdev)
+ }
+ EXPORT_SYMBOL_GPL(sc23xx_tx_reserve_credit);
+ 
++static void sc23xx_handle_roam_offload_rsp(struct sc23xx_vif *vif,
++					   struct sc23xx_cmd_hdr *hdr)
++{
++	int ret;
++
++	if (!test_bit(SC23XX_FLAG_OPENED, &vif->flags))
++		return;
++
++	ret = hdr->status < 0 ? sc23xx_cmd_handle_error(vif->sdev, hdr) : 0;
++	atomic_set(&vif->roam_offload_last_ret, ret);
++	if (ret)
++		atomic_inc(&vif->roam_offload_err);
++	else
++		atomic_inc(&vif->roam_offload_ok);
++
++	netdev_info(vif->wdev.netdev,
++		    "disable firmware roaming (SET_FLAG=0): ret=%d\n", ret);
++}
++
+ void sc23xx_handle_event(struct work_struct *work)
+ {
+ 	struct sc23xx_event *evt =
+@@ -1684,6 +1754,17 @@ void sc23xx_handle_event(struct work_struct *work)
+ 		goto out_free;
+ 	}
+ 
++	if (hdr->common.type == SC23XX_HDR_TYPE_CMD) {
++		if (hdr->cmd == CMD_SET_ROAM_OFFLOAD) {
++			srcu_idx = srcu_read_lock(&evt->sdev->vif_srcu);
++			vif = sc23xx_get_vif(evt->sdev, hdr->common.ctx_id);
++			if (vif)
++				sc23xx_handle_roam_offload_rsp(vif, hdr);
++			srcu_read_unlock(&evt->sdev->vif_srcu, srcu_idx);
++		}
++		goto out_free;
++	}
++
+ 	payload_len = le16_to_cpu(hdr->len);
+ 	if (evt->skb->len < payload_len) {
+ 		wiphy_err(evt->sdev->wiphy,
+diff --git a/drivers/net/wireless/unisoc/cmd.h b/drivers/net/wireless/unisoc/cmd.h
+index ad463bcc9..ef0597ad1 100644
+--- a/drivers/net/wireless/unisoc/cmd.h
++++ b/drivers/net/wireless/unisoc/cmd.h
+@@ -10,6 +10,7 @@
+ 
+ int sc23xx_cmd_open(struct sc23xx_vif *vif, const u8 *mac_addr);
+ int sc23xx_cmd_close(struct sc23xx_vif *vif);
++void sc23xx_cmd_set_roam_offload_async(struct sc23xx_vif *vif, bool enable);
+ int sc23xx_cmd_set_power_save(struct sc23xx_vif *vif, bool enabled);
+ int sc23xx_cmd_set_suspend(struct sc23xx_vif *vif, bool suspend);
+ int sc23xx_cmd_wakeup_fw(struct sc23xx_vif *vif);
+diff --git a/drivers/net/wireless/unisoc/protocol.h b/drivers/net/wireless/unisoc/protocol.h
+index b80b1cd0b..c14a0042e 100644
+--- a/drivers/net/wireless/unisoc/protocol.h
++++ b/drivers/net/wireless/unisoc/protocol.h
+@@ -174,6 +174,7 @@ enum {
+ 	CMD_TX_MGMT = 0x15,
+ 	CMD_SET_IE = 0x19,
+ 	CMD_NOTIFY_IP_ACQUIRED = 0x1a,
++	CMD_SET_ROAM_OFFLOAD = 0x1c,
+ 	CMD_MULTICAST_FILTER = 0x27,
+ 	CMD_ADDBA_REQ = 0x28,
+ 	CMD_SET_MAC = 0x40,
+@@ -288,6 +289,16 @@ struct sc23xx_req_disconnect {
+ 	__le16 reason_code;
+ } __packed;
+ 
++enum {
++	SC23XX_ROAM_OFFLOAD_SET_FLAG = 1,
++};
++
++struct sc23xx_req_roam_offload {
++	u8 type;
++	u8 len;
++	u8 value;
++} __packed;
++
+ struct sc23xx_req_add_key {
+ 	u8 subcmd; /* SUBCMD_ADD */
+ 	u8 key_index;
+diff --git a/drivers/net/wireless/unisoc/sc23xx.h b/drivers/net/wireless/unisoc/sc23xx.h
+index bbf675f97..e11640c1f 100644
+--- a/drivers/net/wireless/unisoc/sc23xx.h
++++ b/drivers/net/wireless/unisoc/sc23xx.h
+@@ -115,6 +115,8 @@ struct sc23xx_dev {
+ 
+ 	char country_code[2];
+ 
++	u32 fw_capa;
++
+ 	/* TX credit capability from firmware GET_INFO: 0 = with credit
+ 	 * (color/flow-control required), 1 = no credit.
+ 	 */
+diff --git a/drivers/net/wireless/unisoc/txrx.c b/drivers/net/wireless/unisoc/txrx.c
+index f181a8451..00b699376 100644
+--- a/drivers/net/wireless/unisoc/txrx.c
++++ b/drivers/net/wireless/unisoc/txrx.c
+@@ -281,10 +281,15 @@ void sc23xx_rx_msg(struct sc23xx_dev *sdev, enum sc23xx_msg_type type,
+ 	hdr = (struct sc23xx_hdr *)skb->data;
+ 
+ 	if (type == SC23XX_MSG_TYPE_CMD) {
+-		if (hdr->type == SC23XX_HDR_TYPE_CMD) {
++		bool async_rsp = hdr->type == SC23XX_HDR_TYPE_CMD &&
++				 skb->len >= sizeof(struct sc23xx_cmd_hdr) &&
++				 ((struct sc23xx_cmd_hdr *)skb->data)->cmd ==
++					CMD_SET_ROAM_OFFLOAD;
++
++		if (hdr->type == SC23XX_HDR_TYPE_CMD && !async_rsp) {
+ 			skb_queue_tail(&sdev->rsp_q, skb);
+ 			wake_up(&sdev->rsp_wait);
+-		} else if (hdr->type == SC23XX_HDR_TYPE_EVENT) {
++		} else if (hdr->type == SC23XX_HDR_TYPE_EVENT || async_rsp) {
+ 			struct sc23xx_event *evt;
+ 
+ 			evt = kmalloc(sizeof(*evt), GFP_ATOMIC);
+diff --git a/drivers/net/wireless/unisoc/vif.c b/drivers/net/wireless/unisoc/vif.c
+index fd246f3db..575c40684 100644
+--- a/drivers/net/wireless/unisoc/vif.c
++++ b/drivers/net/wireless/unisoc/vif.c
+@@ -5,6 +5,7 @@
+ 
+ #include <linux/inetdevice.h>
+ #include <linux/module.h>
++#include <linux/sysfs.h>
+ 
+ #include "cmd.h"
+ #include "txrx.h"
+@@ -149,6 +150,11 @@ static int sc23xx_open(struct net_device *ndev)
+ 
+ 	sc23xx_notify_configured_ips(vif, ndev);
+ 
++	if ((vif->sdev->fw_capa & SC23XX_CAPA_11R_ROAM_OFFLOAD) &&
++	    (vif->wdev.iftype == NL80211_IFTYPE_STATION ||
++	     vif->wdev.iftype == NL80211_IFTYPE_P2P_CLIENT))
++		sc23xx_cmd_set_roam_offload_async(vif, false);
++
+ 	return 0;
+ }
+ 
+@@ -282,6 +288,29 @@ static netdev_tx_t sc23xx_start_xmit(struct sk_buff *skb, struct net_device *nde
+ 	return NETDEV_TX_OK;
+ }
+ 
++static ssize_t roam_offload_show(struct device *dev,
++				 struct device_attribute *attr, char *buf)
++{
++	struct sc23xx_vif *vif = netdev_priv(to_net_dev(dev));
++
++	return sysfs_emit(buf, "capable=%d attempts=%d ok=%d err=%d last_ret=%d\n",
++			  !!(vif->sdev->fw_capa & SC23XX_CAPA_11R_ROAM_OFFLOAD),
++			  atomic_read(&vif->roam_offload_attempts),
++			  atomic_read(&vif->roam_offload_ok),
++			  atomic_read(&vif->roam_offload_err),
++			  atomic_read(&vif->roam_offload_last_ret));
++}
++static DEVICE_ATTR_RO(roam_offload);
++
++static struct attribute *sc23xx_roam_offload_attrs[] = {
++	&dev_attr_roam_offload.attr,
++	NULL
++};
++
++static const struct attribute_group sc23xx_roam_offload_attr_group = {
++	.attrs = sc23xx_roam_offload_attrs,
++};
++
+ static const struct net_device_ops sc23xx_netdev_ops = {
+ 	.ndo_open = sc23xx_open,
+ 	.ndo_stop = sc23xx_close,
+@@ -369,6 +398,8 @@ struct sc23xx_vif *sc23xx_vif_new(struct sc23xx_dev *sdev, const char *name,
+ 	if (sdev->mac_addr_random)
+ 		ndev->addr_assign_type = NET_ADDR_RANDOM;
+ 
++	ndev->sysfs_groups[0] = &sc23xx_roam_offload_attr_group;
++
+ 	ret = cfg80211_register_netdevice(ndev);
+ 	if (ret)
+ 		goto err_remove_vif;
+diff --git a/drivers/net/wireless/unisoc/vif.h b/drivers/net/wireless/unisoc/vif.h
+index ecb6af6a8..621f2be53 100644
+--- a/drivers/net/wireless/unisoc/vif.h
++++ b/drivers/net/wireless/unisoc/vif.h
+@@ -50,6 +50,11 @@ struct sc23xx_vif {
+ 
+ 	enum sc23xx_connect_state state;
+ 	u8 bssid[ETH_ALEN];
++
++	atomic_t roam_offload_attempts;
++	atomic_t roam_offload_ok;
++	atomic_t roam_offload_err;
++	atomic_t roam_offload_last_ret;
+ };
+ 
+ struct sc23xx_vif *sc23xx_vif_new(struct sc23xx_dev *sdev, const char *name,

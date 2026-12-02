@@ -80,10 +80,10 @@ d1851190599251c316cc4871089a2e65f7d9b59a28a7427fb999609ffe395ac2  modules/7.1.0-
 6c5df6da02bf196c8d10d5ab89c9bdbf8c5a3cbef631c16ae0b5e8bae6eab926  modules/7.1.0-rc1/kernel/drivers/net/wireless/realtek/rtw89/rtw89_8852be.ko
 f6a9a23bce900b791931b56505a1296d6d943606811c3baacdb06e6340eae114  modules/7.1.0-rc1/kernel/drivers/net/wireless/realtek/rtw89/rtw89_core.ko
 fac137a4e4df072ac8fb72f44a3130476b2d897870d67d2c55395d1fb6567a0d  modules/7.1.0-rc1/kernel/drivers/net/wireless/realtek/rtw89/rtw89_pci.ko
-8a75a6120dc838dd5f0ae1c5e6c78848d4a7918381a3c064956a6676e4b4fcde  modules/7.1.0-rc1/kernel/drivers/net/wireless/sprdwcn/wcn_bsp.ko
-9171adef5bb4889f669add7898fe83c0f30846489b10e529134ec845df75d5dd  modules/7.1.0-rc1/kernel/drivers/net/wireless/unisoc/sc23xx_wlan.ko
-1bb855463dfa61e5853b7c01063975ee2ea392a0c14bfdb9c30ed03b89289746  modules/7.1.0-rc1/kernel/drivers/net/wireless/unisoc/sc23xx_wlan_sdio.ko
-e40cf6275f4ee5131b59f3b0c5d2071749da932d759582e62f05b7ed06a0b345  modules/7.1.0-rc1/kernel/drivers/net/wireless/unisoc/sc23xx_wlan_sipc.ko
+bb5a140205b7eca3646872313c7fdb109bc9654a13900acde68900407a106eea  modules/7.1.0-rc1/kernel/drivers/net/wireless/sprdwcn/wcn_bsp.ko
+7963e05710c61f701ccae5571ccc232a8448c53f06c74972d88b03d752f37aac  modules/7.1.0-rc1/kernel/drivers/net/wireless/unisoc/sc23xx_wlan.ko
+ba1ccea44916d668e88f0d741531b8d796a03c1f2064dcc9aabd01bfb483b03b  modules/7.1.0-rc1/kernel/drivers/net/wireless/unisoc/sc23xx_wlan_sdio.ko
+1aff7778e6862c42b6006e4f4874016a6e83cf56425a1ce57cf812edd17e4f5c  modules/7.1.0-rc1/kernel/drivers/net/wireless/unisoc/sc23xx_wlan_sipc.ko
 c7906be4c536e86611afff857c457c1cbb4b0e4e205f45fa3692842763f67cb0  modules/7.1.0-rc1/kernel/drivers/net/wireless/zydas/zd1211rw/zd1211rw.ko
 e052135c6c4444f34f38265f254af97551118079cf99f15ddd9029ab60faa0f1  modules/7.1.0-rc1/kernel/drivers/remoteproc/sprd_common.ko
 056123f2d147cc01c2533255c8c7090c8a2ddf78a167dee61bdf4aaa44606e68  modules/7.1.0-rc1/kernel/drivers/remoteproc/sprd_pmsys.ko

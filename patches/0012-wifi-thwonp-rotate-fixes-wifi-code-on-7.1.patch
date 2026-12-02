@@ -1,0 +1,901 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robby Czesany <239660374+robbyczgw-cla@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 02:00:00 +0100
+Subject: [PATCH] wifi: sc23xx, sprdwcn: backport thwonp's rotate-fixes Wi-Fi
+ changes to 7.1
+
+The Wi-Fi driver changes of thwonp/linux-mainline-sprd, branch
+rotate-fixes, commit 8dd3fac956 (Linux 7.2.9), relative to
+beebono/linux-mainline-sprd 464b3e7, limited to
+drivers/net/wireless/unisoc and drivers/net/wireless/sprdwcn. Both build
+only modules (sc23xx_wlan, sc23xx_wlan_sdio, sc23xx_wlan_sipc, wcn_bsp).
+The sprdwcn Makefile include-path change (7.2 kbuild) is left out.
+
+This is the squashed result of these upstream commits (thwonp's tree is
+rebased onto Linux 7.2, so they do not apply to 7.1 one by one); their
+authors are named with each:
+
+  2e67b3254c31 thwonp: wifi: sc23xx: size the scan command after counting 5 GHz channels
+  bd9e99bb50a0 crackerjacques: wifi: sc23xx: notify the firmware of the interface's IPv4 address
+  1410b6de9399 thwonp: wifi: sc23xx: reopen the interface when the firmware rejects a connect
+  4cc45f9f23dd thwonp: wifi: sc23xx: power the chip's Wi-Fi side off while no interface is up
+  c3d44b362bb6 thwonp: wifi: sc23xx: send commands directly across system suspend
+  67de9831b8b1 crackerjacques: wifi: sc23xx: finish the scan when the interface goes down
+  3a798fa54fcd crackerjacques: wifi: sc23xx: report the fallback MAC address as random
+  04984498fc47 crackerjacques: wifi: sc23xx: do not log a reorder timeout at warn level
+  e9e34257b200 crackerjacques: sprdwcn: do not latch the firmware-partition fallback on a missing blob
+  c18a3b5580ed crackerjacques: sprdwcn: fail fast when the BTWF firmware is missing
+  cfc596a2a2a4 crackerjacques: sprdwcn: only toggle pub_int on an actual power transition
+  31f5629e0e40 jackheinlein: sprdwcn: stop using strncpy()
+  ba9933bf25db jackheinlein: sprdwcn: do not report the planned first firmware miss as an error
+  0b78b6c41aa3 thwonp: sprdwcn: quiet the 5 s loopcheck and ring-write reports
+  28c08fee0e21 thwonp: sprdwcn: find the sc2730 PMIC regmap so the WCN supplies bind to the XTL request
+
+Origin: derived (thwonp/linux-mainline-sprd @ 8dd3fac956 (rotate-fixes Wi-Fi changes since beebono/linux-mainline-sprd 464b3e7))
+Signed-off-by: Robby Czesany <239660374+robbyczgw-cla@users.noreply.github.com>
+---
+diff -ruN pa/drivers/net/wireless/sprdwcn/platform/mdbg_type.h pb/drivers/net/wireless/sprdwcn/platform/mdbg_type.h
+--- a/drivers/net/wireless/sprdwcn/platform/mdbg_type.h	2026-08-12 08:07:19.000000000 +0200
++++ b/drivers/net/wireless/sprdwcn/platform/mdbg_type.h	2026-11-23 06:57:22.000000000 +0100
+@@ -44,9 +44,13 @@
+ #define wcn_printk_ratelimited(inter, burst, now, fmt, ...)
+ #endif
+ 
++/*
++ * Ring traffic reports: rate-limited to one per 12 s, but the limiter's own
++ * "callbacks suppressed" lines made it ~10 kernel lines a minute with Wi-Fi
++ * idle. pr_debug, so dynamic debug can still bring them back.
++ */
+ #define wcn_pr_daterate(inter, burst, now, fmt, ...)		\
+-	wcn_printk_ratelimited(inter, burst, now,		\
+-			KERN_INFO pr_fmt(fmt), ##__VA_ARGS__)
++	pr_debug(fmt "\n", ##__VA_ARGS__)
+ 
+ #define MDBG_SUCCESS		0
+ #define MDBG_ERR_RING_FULL	1
+diff -ruN pa/drivers/net/wireless/sprdwcn/platform/wcn_boot.c pb/drivers/net/wireless/sprdwcn/platform/wcn_boot.c
+--- a/drivers/net/wireless/sprdwcn/platform/wcn_boot.c	2026-08-12 08:07:19.000000000 +0200
++++ b/drivers/net/wireless/sprdwcn/platform/wcn_boot.c	2026-11-23 06:57:22.000000000 +0100
+@@ -396,7 +396,8 @@
+ 	/* copy tsx_firmware->data to buffer */
+ 	size = sizeof(struct tsx_data);
+ 	pdata = (char *)p_tsx_data;
+-	strncpy(pdata, tsx_firmware->data, size);
++	memcpy_and_pad(pdata, size, tsx_firmware->data,
++		       strnlen((const char *)tsx_firmware->data, size), 0);
+ 
+ 	release_firmware(tsx_firmware);
+ 	pr_info("read tsx cali, pdata = %p, p_tsx_data->dac = %02x\n", pdata,
+@@ -884,9 +885,6 @@
+ 	if (err < 0) {
+ 		pr_err("%s no find gnssmodem.bin err:%d(ignore)\n",
+ 			__func__, err);
+-		marlin_dev->is_gnss_in_sysfs = true;
+-		err = gnss_download_from_partition();
+-
+ 		return err;
+ 	}
+ 
+@@ -977,13 +975,17 @@
+ #ifdef FIRMWARE_PARTITION_DEBUG_EN
+ 	err = request_firmware_direct(&firmware, "wcnmodem.bin", NULL);
+ #else
+-	err = request_firmware(&firmware, "wcnmodem.bin", NULL);
++	/*
++	 * The first call is expected to fail: this runs before the rootfs is
++	 * mounted, and the firmware cannot be put in the initramfs - reachable
++	 * firmware makes the WCN core finish its bring-up there, which keeps udev
++	 * events outstanding until /init panics. The caller retries once the
++	 * rootfs is up, so do not let the loader warn about a planned miss.
++	 */
++	err = firmware_request_nowarn(&firmware, "wcnmodem.bin", NULL);
+ #endif
+ 	if (err < 0) {
+-		pr_err("no find wcnmodem.bin errno:(%d)(ignore!!)\n", err);
+-		marlin_dev->is_btwf_in_sysfs = true;
+-		err = marlin_download_from_partition();
+-
++		pr_info("wcnmodem.bin not available yet (%d), will retry\n", err);
+ 		return err;
+ 	}
+ 
+@@ -1062,6 +1064,9 @@
+ 	regmap_np = of_find_compatible_node(NULL, NULL, "sprd,sc27xx-syscon");
+ 	if (!regmap_np) {
+ 		regmap_np = of_find_compatible_node(NULL, NULL, "sprd,ump962x-syscon");
++		/* mainline sc2730 has no syscon child; any PMIC cell gives the regmap */
++		if (!regmap_np)
++			regmap_np = of_find_compatible_node(NULL, NULL, "sprd,sc2730-efuse");
+ 		if (!regmap_np) {
+ 			pr_err("unable to get syscon node\n");
+ 			return -ENODEV;
+@@ -2159,9 +2164,17 @@
+ }
+ #endif /* GNSS download path disabled */
+ 
++/*
++ * Set when pre_btwifi_download_sdio() could not bring the chip up, so the
++ * waiters below can tell a real completion from the one we now signal on the
++ * failure path. Only ever touched under marlin_dev->power_lock.
++ */
++static bool marlin_btwf_download_failed;
++
+ static void pre_btwifi_download_sdio(struct work_struct *work)
+ {
+ 	struct wcn_match_data *g_match_config = get_wcn_match_config();
++	bool failed = false;
+ 
+ 	if (btwifi_download_firmware() == 0 &&
+ 		marlin_start_run() == 0) {
+@@ -2177,9 +2190,31 @@
+ 		check_cp_ready();
+ 		complete(&marlin_dev->download_done);
+ 		wcn_slpinfo_statistics(WCN_SOURCE_BTWF, true);
++	} else {
++		/*
++		 * Without a completion the waiters burn the full
++		 * POWERUP_WAIT_MS (60s). The built-in WCN core probes from the
++		 * initramfs, where wcnmodem.bin is absent on purpose, so that
++		 * cost the boot two 60-second stalls before the rootfs was even
++		 * mounted. It is signalled below, after the runtime get.
++		 */
++		failed = true;
++		marlin_btwf_download_failed = true;
+ 	}
+ 	/* Runtime PM is useless, mainly to enable sdio_func1 and rx irq */
+ 	sprdwcn_bus_runtime_get();
++	if (failed) {
++		/*
++		 * Only now, after the get: the waiter's error path puts this
++		 * same reference, and on SDIO that put disables the rx IRQ the
++		 * get enables - completing first lets the two land in the other
++		 * order and leaves the IRQ enabled after teardown. Nothing
++		 * below applies either: wcn_firmware_init() would send four AT
++		 * commands to a chip that is already going down.
++		 */
++		complete(&marlin_dev->download_done);
++		return;
++	}
+ 	if (g_match_config && !g_match_config->unisoc_wcn_pcie) {
+ 		pr_info("%s is not pcie\n", __func__);
+ 		wcn_firmware_init();
+@@ -2511,11 +2546,12 @@
+ 			marlin_dev->first_power_on_ready = 1;
+ 
+ 			pr_info("then marlin start to download\n");
++			marlin_btwf_download_failed = false;
+ 			schedule_work(&marlin_dev->download_wq);
+ 			timeleft = wait_for_completion_timeout(
+ 				&marlin_dev->download_done,
+ 				msecs_to_jiffies(POWERUP_WAIT_MS));
+-			if (!timeleft) {
++			if (!timeleft || marlin_btwf_download_failed) {
+ 				pr_err("marlin download timeout\n");
+ 				goto out;
+ 			}
+@@ -2614,11 +2650,12 @@
+ 			/* 5.1 first download marlin, and then download gnss */
+ 			if ((subsys == WCN_AUTO || subsys == MARLIN_GNSS)) {
+ 				pr_info("marlin start to download\n");
++				marlin_btwf_download_failed = false;
+ 				schedule_work(&marlin_dev->download_wq);
+ 				timeleft = wait_for_completion_timeout(
+ 					&marlin_dev->download_done,
+ 					msecs_to_jiffies(POWERUP_WAIT_MS));
+-				if (!timeleft) {
++				if (!timeleft || marlin_btwf_download_failed) {
+ 					pr_err("marlin download timeout\n");
+ 					goto out;
+ 				}
+@@ -2642,11 +2679,12 @@
+ 			 */
+ 			else {
+ 				pr_info("only marlin start to download\n");
++				marlin_btwf_download_failed = false;
+ 				schedule_work(&marlin_dev->download_wq);
+ 				if (wait_for_completion_timeout(
+ 					&marlin_dev->download_done,
+ 					msecs_to_jiffies(POWERUP_WAIT_MS))
+-					<= 0) {
++					<= 0 || marlin_btwf_download_failed) {
+ 
+ 					pr_err("marlin download timeout\n");
+ 					goto out;
+diff -ruN pa/drivers/net/wireless/sprdwcn/platform/wcn_dump.c pb/drivers/net/wireless/sprdwcn/platform/wcn_dump.c
+--- a/drivers/net/wireless/sprdwcn/platform/wcn_dump.c	2026-08-12 08:07:19.000000000 +0200
++++ b/drivers/net/wireless/sprdwcn/platform/wcn_dump.c	2026-11-23 06:57:22.000000000 +0100
+@@ -440,9 +440,9 @@
+ 
+ struct wcn_dump_head_info {
+ 	/* WCN_DUMP_VERSION_NAME */
+-	u8 version[16];
++	u8 version[16] __nonstring;
+ 	/* WCN_DUMP_VERSION_SUB_NAME */
+-	u8 sub_version[16];
++	u8 sub_version[16] __nonstring;
+ 	/* numbers of wcn_dump_section_info */
+ 	__le32 n_sec;
+ 	/* used to check if dump is full */
+@@ -465,10 +465,8 @@
+ 		return -1;
+ 	}
+ 
+-	strncpy(head->version, WCN_DUMP_VERSION_NAME,
+-		strlen(WCN_DUMP_VERSION_NAME));
+-	strncpy(head->sub_version, WCN_DUMP_VERSION_SUB_NAME,
+-		strlen(WCN_DUMP_VERSION_SUB_NAME));
++	strtomem(head->version, WCN_DUMP_VERSION_NAME);
++	strtomem(head->sub_version, WCN_DUMP_VERSION_SUB_NAME);
+ 	head->n_sec = cpu_to_le32(cnt);
+ 	len = head_len;
+ 	for (i = 0; i < cnt; i++) {
+diff -ruN pa/drivers/net/wireless/sprdwcn/platform/wcn_parn_parser.c pb/drivers/net/wireless/sprdwcn/platform/wcn_parn_parser.c
+--- a/drivers/net/wireless/sprdwcn/platform/wcn_parn_parser.c	2026-08-12 08:07:19.000000000 +0200
++++ b/drivers/net/wireless/sprdwcn/platform/wcn_parn_parser.c	2026-11-23 06:57:22.000000000 +0100
+@@ -184,7 +184,7 @@
+ 			continue;
+ 		}
+ 		memset(fstab_name, 0, sizeof(fstab_name));
+-		strncpy(fstab_name, fstab_dir[loop], strlen(fstab_dir[loop]));
++		strscpy(fstab_name, fstab_dir[loop]);
+ 		if (strlen(fstab_name) > 1)
+ 			fstab_name[strlen(fstab_name)] = '/';
+ #if 0
+diff -ruN pa/drivers/net/wireless/sprdwcn/platform/wcn_procfs.c pb/drivers/net/wireless/sprdwcn/platform/wcn_procfs.c
+--- a/drivers/net/wireless/sprdwcn/platform/wcn_procfs.c	2026-08-12 08:07:19.000000000 +0200
++++ b/drivers/net/wireless/sprdwcn/platform/wcn_procfs.c	2026-11-23 06:57:22.000000000 +0100
+@@ -207,8 +207,7 @@
+ 			atomic_read(&mdbg_proc->async_assert.flag),
+ 			atomic_read(&mdbg_proc->async_assert.dev_lock));
+ 		mdbg_proc->async_assert.async_assert_type = type;
+-		strncpy(mdbg_proc->async_assert.async_assert_str, str,
+-				sizeof(mdbg_proc->async_assert.async_assert_str));
++		strscpy(mdbg_proc->async_assert.async_assert_str, str);
+ 		schedule_work(&mdbg_proc->async_assert.assert_wq);
+ 	} else
+ 		__wcn_assert_interface(type, str);
+@@ -300,7 +299,8 @@
+ 		memcpy(mdbg_proc->loopcheck.buf, head->buf, head->len);
+ 		mdbg_proc->loopcheck.rcv_len = head->len;
+ 	}
+-	WCN_INFO("rx:%s\n", (char *)(mdbg_proc->loopcheck.buf));
++	/* Every LOOPCHECK_TIMER_INTERVAL seconds, as the tx side -- pr_debug. */
++	WCN_DBG("rx:%s\n", (char *)(mdbg_proc->loopcheck.buf));
+ 	mdbg_proc->fail_count = 0;
+ 	complete(&mdbg_proc->loopcheck.completed);
+ 	complete_kernel_loopcheck();
+diff -ruN pa/drivers/net/wireless/sprdwcn/platform/wcn_txrx.c pb/drivers/net/wireless/sprdwcn/platform/wcn_txrx.c
+--- a/drivers/net/wireless/sprdwcn/platform/wcn_txrx.c	2026-08-12 08:07:19.000000000 +0200
++++ b/drivers/net/wireless/sprdwcn/platform/wcn_txrx.c	2026-11-23 06:57:22.000000000 +0100
+@@ -327,7 +327,8 @@
+ 		}
+ 	}
+ 
+-	WCN_INFO("%s, chn:%d\n", __func__, channel);
++	/* Fires for every loopcheck (5 s) -- pr_debug, not pr_info. */
++	WCN_DBG("%s, chn:%d\n", __func__, channel);
+ 	/* PCIe buf is witebuf[], not kmalloc, no need to free */
+ 	sprdwcn_bus_list_free(channel, head, tail, num);
+ 
+diff -ruN pa/drivers/net/wireless/sprdwcn/sleep/sdio_int.c pb/drivers/net/wireless/sprdwcn/sleep/sdio_int.c
+--- a/drivers/net/wireless/sprdwcn/sleep/sdio_int.c	2026-08-12 08:07:19.000000000 +0200
++++ b/drivers/net/wireless/sprdwcn/sleep/sdio_int.c	2026-11-23 06:57:22.000000000 +0100
+@@ -280,7 +280,8 @@
+ 
+ void sdio_pub_int_poweron(bool state)
+ {
+-	atomic_set(&(sdio_int.chip_power_on), state);
++	if (atomic_xchg(&(sdio_int.chip_power_on), state) == state)
++		return;
+ 
+ 	if (state)
+ 		enable_irq(sdio_int.pub_int_num);
+diff -ruN pa/drivers/net/wireless/unisoc/cmd.c pb/drivers/net/wireless/unisoc/cmd.c
+--- a/drivers/net/wireless/unisoc/cmd.c	2026-08-12 08:07:19.000000000 +0200
++++ b/drivers/net/wireless/unisoc/cmd.c	2026-11-23 06:57:22.000000000 +0100
+@@ -611,14 +611,9 @@
+ 	for (i = 0; i < request->n_ssids; i++)
+ 		ssids_len += 1 + request->ssids[i].ssid_len;
+ 
+-	req_size = sizeof(*req) + ssids_len + 2 * (1 + n_chns_5g);
+-
+-	skb = sc23xx_cmd_alloc_skb(CMD_SCAN, req_size, vif->idx);
+-	if (!skb)
+-		return -ENOMEM;
+-
+-	req = skb_put(skb, sizeof(*req));
+-
++	/* Count the 5 GHz channels before sizing the command: the header
++	 * length must cover the channel list the firmware reads after the
++	 * SSIDs. */
+ 	for (i = 0; i < request->n_channels; i++) {
+ 		u16 ch_idx = request->channels[i]->hw_value;
+ 
+@@ -628,6 +623,14 @@
+ 			chns_5g[n_chns_5g++] = ch_idx;
+ 	}
+ 
++	req_size = sizeof(*req) + ssids_len + 2 * (1 + n_chns_5g);
++
++	skb = sc23xx_cmd_alloc_skb(CMD_SCAN, req_size, vif->idx);
++	if (!skb)
++		return -ENOMEM;
++
++	req = skb_put(skb, sizeof(*req));
++
+ 	req->channel_mask = cpu_to_le32(chn_2g_mask);
+ 	req->abort = cpu_to_le32(0);
+ 	req->ssids_len = cpu_to_le16(ssids_len);
+@@ -803,6 +806,25 @@
+ 	return sc23xx_send_cmd_wait(vif->sdev, skb, NULL, 0);
+ }
+ 
++/*
++ * Tell the firmware the interface's IP address. The vendor driver sends this
++ * from an inetaddr notifier as soon as the address is configured; the
++ * payload is just the raw address, 4 bytes for IPv4 and 16 for IPv6, and the
++ * firmware tells them apart by length.
++ */
++int sc23xx_cmd_notify_ip(struct sc23xx_vif *vif, const u8 *ip, u8 len)
++{
++	struct sk_buff *skb;
++
++	skb = sc23xx_cmd_alloc_skb(CMD_NOTIFY_IP_ACQUIRED, len, vif->idx);
++	if (!skb)
++		return -ENOMEM;
++
++	skb_put_data(skb, ip, len);
++
++	return sc23xx_send_cmd_wait(vif->sdev, skb, NULL, 0);
++}
++
+ int sc23xx_cmd_set_mac_addr(struct sc23xx_vif *vif, const u8 *mac_addr)
+ {
+ 	struct sc23xx_req_set_mac_addr *req;
+@@ -1196,6 +1218,7 @@
+ 			cfg80211_connect_result(vif->wdev.netdev, vif->bssid,
+ 						NULL, 0, NULL, 0, status_code,
+ 						GFP_KERNEL);
++			schedule_delayed_work(&vif->reset_work, 0);
+ 		} else if (vif->state == SC23XX_STATE_CONNECTED) {
+ 			cfg80211_disconnected(vif->wdev.netdev, status_code,
+ 					      NULL, 0, false, GFP_KERNEL);
+diff -ruN pa/drivers/net/wireless/unisoc/cmd.h pb/drivers/net/wireless/unisoc/cmd.h
+--- a/drivers/net/wireless/unisoc/cmd.h	2026-08-12 08:07:19.000000000 +0200
++++ b/drivers/net/wireless/unisoc/cmd.h	2026-11-23 06:57:22.000000000 +0100
+@@ -41,6 +41,7 @@
+ int sc23xx_download_ini_section(struct sc23xx_dev *sdev, u32 section,
+ 				const void *data, u16 size);
+ int sc23xx_get_fw_info(struct sc23xx_dev *sdev);
++int sc23xx_cmd_notify_ip(struct sc23xx_vif *vif, const u8 *ip, u8 len);
+ 
+ void sc23xx_cmd_tx_addba_req(struct work_struct *work);
+ 
+diff -ruN pa/drivers/net/wireless/unisoc/main.c pb/drivers/net/wireless/unisoc/main.c
+--- a/drivers/net/wireless/unisoc/main.c	2026-08-12 08:07:19.000000000 +0200
++++ b/drivers/net/wireless/unisoc/main.c	2026-11-23 06:57:22.000000000 +0100
+@@ -141,8 +141,8 @@
+ 
+ 	mutex_lock(&vif->scan_lock);
+ 	if (vif->scan_req) {
+-		ret = -EBUSY;
+-		goto err_out;
++		mutex_unlock(&vif->scan_lock);
++		return -EBUSY;
+ 	}
+ 
+ 	vif->scan_req = request;
+@@ -152,18 +152,23 @@
+ 		ret = sc23xx_cmd_set_probe_req_ie(vif, request->ie,
+ 						  request->ie_len);
+ 		if (ret)
+-			goto err_out;
++			goto err_drop;
+ 	}
+ 
+ 	ret = sc23xx_cmd_scan(vif, request);
+-	if (ret) {
+-		sc23xx_notify_scan_done(vif, true);
+-		return ret;
+-	}
++	if (ret)
++		goto err_drop;
+ 
+ 	return 0;
+ 
+-err_out:
++err_drop:
++	/*
++	 * cfg80211 owns the request again the moment ->scan() returns an
++	 * error, so drop our pointer rather than handing it back later
++	 * through cfg80211_scan_done().
++	 */
++	mutex_lock(&vif->scan_lock);
++	vif->scan_req = NULL;
+ 	mutex_unlock(&vif->scan_lock);
+ 	return ret;
+ }
+@@ -247,6 +252,7 @@
+ 	synchronize_srcu(&sdev->vif_srcu);
+ 
+ 	cancel_work_sync(&vif->mc_work);
++	cancel_delayed_work_sync(&vif->reset_work);
+ 
+ 	cfg80211_unregister_wdev(wdev);
+ 
+@@ -657,6 +663,7 @@
+ 	 */
+ 	if (is_zero_ether_addr(sdev->mac_addr)) {
+ 		eth_random_addr(sdev->mac_addr);
++		sdev->mac_addr_random = true;
+ 		wiphy_info(sdev->wiphy, "using random MAC address %pM\n",
+ 			   sdev->mac_addr);
+ 	}
+@@ -694,6 +701,7 @@
+ 		mutex_unlock(&sdev->vif_lock);
+ 		if (vif) {
+ 			synchronize_srcu(&sdev->vif_srcu);
++			cancel_delayed_work_sync(&vif->reset_work);
+ 			cfg80211_unregister_wdev(&vif->wdev);
+ 		}
+ 	}
+diff -ruN pa/drivers/net/wireless/unisoc/reorder.c pb/drivers/net/wireless/unisoc/reorder.c
+--- a/drivers/net/wireless/unisoc/reorder.c	2026-08-12 08:07:19.000000000 +0200
++++ b/drivers/net/wireless/unisoc/reorder.c	2026-11-23 06:57:22.000000000 +0100
+@@ -142,7 +142,14 @@
+ 	if (!count)
+ 		goto out;
+ 
+-	wiphy_warn(r->sdev->wiphy, "timeout, some RX frames lost\n");
++	/*
++	 * A frame lost on the air is ordinary, and mac80211 treats it that way:
++	 * the same event goes through ht_dbg_ratelimited() in
++	 * ieee80211_sta_reorder_release(), so it is compiled out unless
++	 * MAC80211_HT_DEBUG is set and rate-limited even then. At warn level with
++	 * no limit it buries the panel, which is this board's only console.
++	 */
++	wiphy_dbg(r->sdev->wiphy, "timeout, some RX frames lost\n");
+ 	reorder_buf_advance(r, count, true, &deliver);
+ 
+ 	/*
+diff -ruN pa/drivers/net/wireless/unisoc/sc23xx.h pb/drivers/net/wireless/unisoc/sc23xx.h
+--- a/drivers/net/wireless/unisoc/sc23xx.h	2026-08-12 08:07:19.000000000 +0200
++++ b/drivers/net/wireless/unisoc/sc23xx.h	2026-11-23 06:57:22.000000000 +0100
+@@ -69,6 +69,13 @@
+ 	 * resume. NULL for transports without credit-based flow control.
+ 	 */
+ 	void (*tx_kick)(struct sc23xx_dev *dev);
++	/*
++	 * Optional: power the chip's Wi-Fi side off while no interface is up,
++	 * and back on - with the firmware handshake probe did - before the
++	 * first one opens again. NULL keeps it powered for the device's life.
++	 */
++	int (*power_on)(struct sc23xx_dev *dev);
++	void (*power_off)(struct sc23xx_dev *dev);
+ };
+ 
+ struct sc23xx_reorder_data {
+@@ -114,6 +121,7 @@
+ 	u8 credit_capa;
+ 
+ 	u8 mac_addr[ETH_ALEN];
++	bool mac_addr_random;
+ 	struct ieee80211_supported_band band_2ghz;
+ 	struct ieee80211_supported_band band_5ghz;
+ 	u8 max_mc_mac_addrs;
+@@ -142,6 +150,7 @@
+ 	struct srcu_struct vif_srcu;
+ 	struct sc23xx_vif __rcu *vif[SC23XX_VIF_NUM];
+ 	atomic_t open_count;
++	bool powered_off;	/* bus_ops->power_off ran, power_on not yet */
+ 
+ 	spinlock_t sta_lock;
+ 	struct sc23xx_sta sta[SC23XX_STA_IDX_NUM];
+diff -ruN pa/drivers/net/wireless/unisoc/sdio.c pb/drivers/net/wireless/unisoc/sdio.c
+--- a/drivers/net/wireless/unisoc/sdio.c	2026-08-12 08:07:19.000000000 +0200
++++ b/drivers/net/wireless/unisoc/sdio.c	2026-11-23 06:57:22.000000000 +0100
+@@ -12,6 +12,7 @@
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/suspend.h>
+ #include <linux/skbuff.h>
+ #include <linux/slab.h>
+ 
+@@ -82,6 +83,46 @@
+  */
+ static struct sc23xx_sdio *sc23xx_sdio_priv;
+ 
++/*
++ * System suspend freezes tasks before devices suspend and thaws them after
++ * devices resume, and sdiohal's TX thread is freezable: a command queued on
++ * the buffered path in that window is not written until the thaw. The
++ * power_notify suspend handshake timed out (-110), so every suspend was
++ * refused, and cfg80211's disconnect on wiphy suspend went out stale after
++ * resume and upset the firmware.
++ *
++ * pm_window (PM_SUSPEND_PREPARE .. PM_POST_SUSPEND): send commands on the
++ * direct path, which writes synchronously from the caller.
++ * bus_down (from a successful suspend handshake to the resume one): the bus
++ * is or is about to be suspended - a direct write would block in
++ * sdiohal_resume_check() until resume - so fail commands at once. It is set
++ * while sdiohal_suspend() still waits on power_notify, and commands hold
++ * cmd_lock as the handshake does, so none is in flight past that point.
++ */
++static bool sc23xx_sdio_pm_window;
++static bool sc23xx_sdio_bus_down;
++
++static int sc23xx_sdio_pm_notify(struct notifier_block *nb,
++				 unsigned long action, void *data)
++{
++	switch (action) {
++	case PM_SUSPEND_PREPARE:
++	case PM_HIBERNATION_PREPARE:
++		WRITE_ONCE(sc23xx_sdio_pm_window, true);
++		break;
++	case PM_POST_SUSPEND:
++	case PM_POST_HIBERNATION:
++		WRITE_ONCE(sc23xx_sdio_pm_window, false);
++		break;
++	}
++
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block sc23xx_sdio_pm_nb = {
++	.notifier_call = sc23xx_sdio_pm_notify,
++};
++
+ static int sc23xx_sdio_tx(int chn, const void *data, u16 len, bool direct)
+ {
+ 	struct mbuf_t *head = NULL, *tail = NULL;
+@@ -135,8 +176,11 @@
+ 
+ static int sc23xx_sdio_tx_cmd(struct sc23xx_dev *sdev, struct sk_buff *skb)
+ {
++	if (READ_ONCE(sc23xx_sdio_bus_down))
++		return -EBUSY;
++
+ 	return sc23xx_sdio_tx(SC23XX_SDIO_TX_CMD_PORT, skb->data, skb->len,
+-			      false);
++			      READ_ONCE(sc23xx_sdio_pm_window));
+ }
+ 
+ /*
+@@ -325,10 +369,43 @@
+ 	wake_up(&priv->data_tx_wait);
+ }
+ 
++/*
++ * With every interface down the chip's Wi-Fi side has nothing to do, yet
++ * MARLIN_WIFI held it powered from probe to remove: ~0.8 mA of the RG
++ * Rotate's sleep current with Bluetooth off (plorpos-3yv.74.20). Release it
++ * on the last close and redo probe's power-up on the next open: the
++ * firmware is downloaded again (~1.2 s) and has forgotten the handshake.
++ * What the firmware reported at probe (sc23xx_get_fw_info) does not change
++ * and is already in the registered wiphy, so it is not asked again.
++ */
++static int sc23xx_sdio_power_on(struct sc23xx_dev *sdev)
++{
++	int ret;
++
++	ret = start_marlin(MARLIN_WIFI);
++	if (ret)
++		return ret;
++
++	ret = sc23xx_sync_version(sdev);
++	if (!ret)
++		ret = sc23xx_load_hw_param(sdev, "sprd/wifi_board_config.ini");
++	if (ret)
++		stop_marlin(MARLIN_WIFI);
++
++	return ret;
++}
++
++static void sc23xx_sdio_power_off(struct sc23xx_dev *sdev)
++{
++	stop_marlin(MARLIN_WIFI);
++}
++
+ static const struct sc23xx_bus_ops sc23xx_sdio_bus_ops = {
+ 	.tx_cmd = sc23xx_sdio_tx_cmd,
+ 	.tx_data = sc23xx_sdio_tx_data,
+ 	.tx_kick = sc23xx_sdio_tx_kick,
++	.power_on = sc23xx_sdio_power_on,
++	.power_off = sc23xx_sdio_power_off,
+ };
+ 
+ /* TX completion: sdiohal is done with the buffers, free them. */
+@@ -415,7 +492,11 @@
+ 	if (!priv)
+ 		return 0;
+ 
++	if (!suspend)
++		WRITE_ONCE(sc23xx_sdio_bus_down, false);
+ 	ret = sc23xx_set_suspend(&priv->sdev, suspend);
++	if (suspend && !ret)
++		WRITE_ONCE(sc23xx_sdio_bus_down, true);
+ 	if (ret)
+ 		dev_warn(&priv->pdev->dev,
+ 			 "chn %d %s handshake failed: %d\n", chn,
+@@ -512,6 +593,7 @@
+ 	priv->sdev.use_dma = false;
+ 	platform_set_drvdata(pdev, priv);
+ 	sc23xx_sdio_priv = priv;
++	register_pm_notifier(&sc23xx_sdio_pm_nb);
+ 
+ 	skb_queue_head_init(&priv->data_txq);
+ 	init_waitqueue_head(&priv->data_tx_wait);
+@@ -573,6 +655,7 @@
+ err_free:
+ 	if (priv->data_tx_thread)
+ 		kthread_stop(priv->data_tx_thread);
++	unregister_pm_notifier(&sc23xx_sdio_pm_nb);
+ 	sc23xx_sdio_priv = NULL;
+ 	sc23xx_free_device(&priv->sdev);
+ 	return ret;
+@@ -586,6 +669,7 @@
+ 	stop_marlin(MARLIN_WIFI);
+ 	sc23xx_sdio_chn_deinit();
+ 	kthread_stop(priv->data_tx_thread);
++	unregister_pm_notifier(&sc23xx_sdio_pm_nb);
+ 	sc23xx_sdio_priv = NULL;
+ 	sc23xx_free_device(&priv->sdev);
+ }
+diff -ruN pa/drivers/net/wireless/unisoc/vif.c pb/drivers/net/wireless/unisoc/vif.c
+--- a/drivers/net/wireless/unisoc/vif.c	2026-08-12 08:07:19.000000000 +0200
++++ b/drivers/net/wireless/unisoc/vif.c	2026-11-23 06:57:22.000000000 +0100
+@@ -3,6 +3,9 @@
+  * Copyright (C) 2025 Otto Pflüger
+  */
+ 
++#include <linux/inetdevice.h>
++#include <linux/module.h>
++
+ #include "cmd.h"
+ #include "txrx.h"
+ #include "vif.h"
+@@ -55,11 +58,73 @@
+ 	return "unknown type";
+ }
+ 
++/*
++ * Tell the firmware about the addresses the interface already has.
++ *
++ * The inetaddr notifier below only fires when an address is added or removed,
++ * and IPv4 addresses survive ndo_stop/ndo_open - so after "ip link set wlan0
++ * down; ip link set wlan0 up", or when an address was configured before the
++ * link came up, no event ever arrives and the firmware is never told. It then
++ * goes back to delivering no broadcast to the host, which is the failure this
++ * whole patch exists to fix. ndo_open runs under RTNL.
++ */
++static void sc23xx_notify_configured_ips(struct sc23xx_vif *vif,
++					 struct net_device *ndev)
++{
++	const struct in_ifaddr *ifa;
++	struct in_device *in_dev;
++	int ret;
++
++	if (vif->wdev.iftype != NL80211_IFTYPE_STATION &&
++	    vif->wdev.iftype != NL80211_IFTYPE_P2P_CLIENT)
++		return;
++
++	in_dev = __in_dev_get_rtnl(ndev);
++	if (!in_dev)
++		return;
++
++	in_dev_for_each_ifa_rtnl(ifa, in_dev) {
++		ret = sc23xx_cmd_notify_ip(vif, (const u8 *)&ifa->ifa_address,
++					   sizeof(ifa->ifa_address));
++		if (ret)
++			netdev_warn(ndev,
++				    "failed to notify firmware of %pI4: %d\n",
++				    &ifa->ifa_address, ret);
++	}
++}
++
++/* The first open after sc23xx_close() powered the chip off. */
++static int sc23xx_power_on(struct sc23xx_dev *sdev)
++{
++	int i, ret;
++
++	if (!sdev->powered_off)
++		return 0;
++
++	ret = sdev->bus_ops->power_on(sdev);
++	if (ret) {
++		wiphy_err(sdev->wiphy, "failed to power the chip on: %d\n", ret);
++		return ret;
++	}
++
++	/* A fresh firmware: no credit granted yet, sequence from zero. */
++	atomic_set(&sdev->tx_seq, 0);
++	for (i = 0; i < SC23XX_TX_COLORS; i++)
++		atomic_set(&sdev->tx_credit[i], 0);
++	sdev->powered_off = false;
++
++	return 0;
++}
++
+ static int sc23xx_open(struct net_device *ndev)
+ {
+ 	struct sc23xx_vif *vif = netdev_priv(ndev);
+ 	int ret;
+ 
++	ret = sc23xx_power_on(vif->sdev);
++	if (ret)
++		return ret;
++
+ 	ret = sc23xx_cmd_open(vif, ndev->dev_addr);
+ 	if (ret)
+ 		return ret;
+@@ -82,6 +147,8 @@
+ 		return ret;
+ 	}
+ 
++	sc23xx_notify_configured_ips(vif, ndev);
++
+ 	return 0;
+ }
+ 
+@@ -90,6 +157,12 @@
+ 	struct sc23xx_vif *vif = netdev_priv(ndev);
+ 	int ret;
+ 
++	/*
++	 * Retire any outstanding scan before cfg80211 gets NETDEV_DOWN and
++	 * finds rdev->scan_req un-notified (WARN in core.c), and before the
++	 * firmware's scan-done event can hand the stale request back.
++	 */
++	sc23xx_notify_scan_done(vif, true);
+ 	flush_workqueue(vif->sdev->evt_wq);
+ 
+ 	ret = sc23xx_cmd_close(vif);
+@@ -97,12 +170,44 @@
+ 		return ret;
+ 
+ 	clear_bit(SC23XX_FLAG_OPENED, &vif->flags);
+-	if (atomic_dec_return(&vif->sdev->open_count) == 0)
++	if (atomic_dec_return(&vif->sdev->open_count) == 0) {
+ 		sc23xx_free_txrx_buffers(vif->sdev);
++		if (vif->sdev->bus_ops->power_off) {
++			vif->sdev->bus_ops->power_off(vif->sdev);
++			vif->sdev->powered_off = true;
++		}
++	}
+ 
+ 	return 0;
+ }
+ 
++/*
++ * After some failed connects the firmware keeps rejecting every new one
++ * (status 16, auth timeout) until the interface is closed and opened again,
++ * e.g. when it missed a close. Do what "ip link set wlan0 down; up" does, so
++ * the supplicant's next attempt starts from a clean firmware state.
++ * trylock: del_virtual_intf cancels this work with RTNL held.
++ */
++static void sc23xx_reset_work(struct work_struct *work)
++{
++	struct sc23xx_vif *vif = container_of(to_delayed_work(work),
++					      struct sc23xx_vif, reset_work);
++	struct net_device *ndev = vif->wdev.netdev;
++
++	if (!rtnl_trylock()) {
++		schedule_delayed_work(&vif->reset_work, msecs_to_jiffies(10));
++		return;
++	}
++
++	if (netif_running(ndev)) {
++		netdev_info(ndev, "connect rejected by firmware, reopening\n");
++		dev_close(ndev);
++		dev_open(ndev, NULL);
++	}
++
++	rtnl_unlock();
++}
++
+ static void sc23xx_multicast_work(struct work_struct *work)
+ {
+ 	struct sc23xx_vif *vif = container_of(work, struct sc23xx_vif, mc_work);
+@@ -203,6 +308,7 @@
+ 	vif->sdev = sdev;
+ 
+ 	INIT_WORK(&vif->mc_work, sc23xx_multicast_work);
++	INIT_DELAYED_WORK(&vif->reset_work, sc23xx_reset_work);
+ 
+ 	ret = sc23xx_iftype_to_mode(iftype, &vif->mode, &vif->idx);
+ 	if (ret)
+@@ -252,6 +358,16 @@
+ 	if (test_bit(SC23XX_FLAG_USE_ALT_MAC, &vif->flags))
+ 		mac_addr[5] ^= 0x70;
+ 	eth_hw_addr_set(ndev, mac_addr);
++	/*
++	 * A made-up address has to be reported as such, or userspace takes it
++	 * for a burned-in one and leaves it alone. With NET_ADDR_RANDOM set,
++	 * systemd's default MACAddressPolicy=persistent replaces it before the
++	 * interface comes up with one derived from the machine-id, so the
++	 * address - and with it the DHCP lease and every peer's ARP entry -
++	 * stops changing on each boot.
++	 */
++	if (sdev->mac_addr_random)
++		ndev->addr_assign_type = NET_ADDR_RANDOM;
+ 
+ 	ret = cfg80211_register_netdevice(ndev);
+ 	if (ret)
+@@ -298,7 +414,9 @@
+ 		return -EINVAL;
+ 	}
+ 
+-	if (!test_bit(SC23XX_FLAG_OPENED, &vif->flags)) {
++	/* Not when the chip is off: that firmware has no interface to close. */
++	if (!test_bit(SC23XX_FLAG_OPENED, &vif->flags) &&
++	    !vif->sdev->powered_off) {
+ 		ret = sc23xx_cmd_close(vif);
+ 		if (ret) {
+ 			mutex_unlock(&vif->sdev->vif_lock);
+@@ -347,3 +465,54 @@
+ 
+ 	return vif;
+ }
++
++/*
++ * Hand the station's IPv4 address to the firmware once the stack configures
++ * it (CMD_NOTIFY_IP_ACQUIRED). The vendor driver does this from the same
++ * notifier; without it the firmware never learns the host's address.
++ */
++static int sc23xx_inetaddr_event(struct notifier_block *nb,
++				 unsigned long event, void *ptr)
++{
++	struct in_ifaddr *ifa = ptr;
++	struct net_device *ndev = ifa->ifa_dev->dev;
++	struct sc23xx_vif *vif;
++	int ret;
++
++	if (ndev->netdev_ops != &sc23xx_netdev_ops || event != NETDEV_UP)
++		return NOTIFY_DONE;
++
++	vif = netdev_priv(ndev);
++	if (vif->wdev.iftype != NL80211_IFTYPE_STATION &&
++	    vif->wdev.iftype != NL80211_IFTYPE_P2P_CLIENT)
++		return NOTIFY_DONE;
++	if (!test_bit(SC23XX_FLAG_OPENED, &vif->flags))
++		return NOTIFY_DONE;
++
++	ret = sc23xx_cmd_notify_ip(vif, (const u8 *)&ifa->ifa_address,
++				   sizeof(ifa->ifa_address));
++	if (ret)
++		netdev_warn(ndev, "failed to notify firmware of %pI4: %d\n",
++			    &ifa->ifa_address, ret);
++	else
++		netdev_dbg(ndev, "notified firmware of %pI4\n",
++			   &ifa->ifa_address);
++
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block sc23xx_inetaddr_nb = {
++	.notifier_call = sc23xx_inetaddr_event,
++};
++
++static int __init sc23xx_vif_init(void)
++{
++	return register_inetaddr_notifier(&sc23xx_inetaddr_nb);
++}
++module_init(sc23xx_vif_init);
++
++static void __exit sc23xx_vif_exit(void)
++{
++	unregister_inetaddr_notifier(&sc23xx_inetaddr_nb);
++}
++module_exit(sc23xx_vif_exit);
+diff -ruN pa/drivers/net/wireless/unisoc/vif.h pb/drivers/net/wireless/unisoc/vif.h
+--- a/drivers/net/wireless/unisoc/vif.h	2026-08-12 08:07:19.000000000 +0200
++++ b/drivers/net/wireless/unisoc/vif.h	2026-11-23 06:57:22.000000000 +0100
+@@ -46,6 +46,7 @@
+ 	struct mutex scan_lock;
+ 
+ 	struct work_struct mc_work;
++	struct delayed_work reset_work;
+ 
+ 	enum sc23xx_connect_state state;
+ 	u8 bssid[ETH_ALEN];
