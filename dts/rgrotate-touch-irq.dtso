@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * RG Rotate: give the Goodix GT911 touch panel its interrupt.
+ *
+ * beebono's tree names the INT pad only as irq-gpios (ap_gpio 144). The
+ * goodix driver uses that for the reset-time I2C address only; its IRQ
+ * comes from interrupts/interrupt-parent. Without them it polls the panel
+ * over I2C 60 times a second for ever (input_dev_poller_work, a kworker
+ * parked in D state). The trigger type is a placeholder: the driver
+ * replaces it with the one the controller's own config asks for.
+ *
+ * Same change as thwonp/linux-mainline-sprd eeb83f0d03 "arm64: dts: sprd:
+ * rg-rotate: wire the goodix touchscreen IRQ" by crackerjacques.
+ */
+/dts-v1/;
+/plugin/;
+
+&{/soc/apb@70000000/i2c@600000/touchscreen@14} {
+	interrupt-parent = <&ap_gpio>;
+	interrupts = <144 2>;	/* IRQ_TYPE_EDGE_FALLING */
+};

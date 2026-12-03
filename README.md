@@ -35,6 +35,10 @@ Without this overlay, D-pad LEFT, D-pad RIGHT, A, X, and SELECT have no pull-up 
 
 beebono's tree declares `0xc0000000` bytes of DRAM at `0x80000000`; stock Android declares `0xbffff000`, one 4 KiB page less. That last page (`0x13ffff000`) is not spare: something outside Linux writes it, and handing it to the page allocator gives rare, page-sized data corruption (files read or written with a 4 KiB block of zeros). `dts/rgrotate-memory.dtso` sets the memory node to `0xbffff000`, the same change as crackerjacques' commit `a44c9e3b14` in `thwonp/linux-mainline-sprd` ("arm64: dts: sprd: rg-rotate: do not claim the last DRAM page"). The U-Boot in this boot chain passes the memory node to Linux unchanged. On the card, `dmesg` then reports `Memory: .../3145724K` instead of `3145728K`.
 
+## Touch Interrupt Overlay
+
+beebono's tree names the Goodix GT911's INT pad (`ap_gpio 144`) only as `irq-gpios`, which the goodix driver uses for the reset-time I2C address selection. Its interrupt comes from `interrupts`/`interrupt-parent`; without them the driver polls the panel over I2C 60 times a second for as long as it runs (a kworker in `input_dev_poller_work`, always in D state). `dts/rgrotate-touch-irq.dtso` adds both properties, the same change as crackerjacques' commit `eeb83f0d03` in `thwonp/linux-mainline-sprd` ("arm64: dts: sprd: rg-rotate: wire the goodix touchscreen IRQ"). The trigger type is a placeholder: the driver uses the one the controller's own configuration asks for.
+
 ## The Wi-Fi Backport
 
 Patches `0012`-`0021` change only `drivers/net/wireless/unisoc` and `drivers/net/wireless/sprdwcn`, which build as modules, so `KERNEL` stays beebono's byte for byte. `0012` brings the Wi-Fi driver changes of `thwonp/linux-mainline-sprd` (Linux 7.2) to this 7.1 tree; `0013`-`0021` are pocket-ui's Wi-Fi patches from the RG556 kernel, which uses the same SC2355 driver (TCP ACK filtering, receive through threaded NAPI with GRO, batched transmit without a copy, and more).
