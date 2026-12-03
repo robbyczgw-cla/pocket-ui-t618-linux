@@ -62,9 +62,6 @@ All 21 patches in `patches/series` apply in order with `patch -p1` on top of `be
 | `0019` | wifi: sc23xx: reorder: do not push the hole timeout out on every frame | **ours** | pocket-ui RG556 Wi-Fi set C | Robby Czesany | GPL-2.0 |
 | `0020` | wifi: sc23xx: sdio: run the data TX thread at nice -20 like the vendor | **ours** | pocket-ui RG556 Wi-Fi set C | Robby Czesany | GPL-2.0 |
 | `0021` | wifi: sc23xx: sdio: send data frames in batches without a copy | **ours** | pocket-ui RG556 Wi-Fi set C | Robby Czesany | GPL-2.0 |
-| `0022` | Bluetooth: btsprdsdio: stop the firmware's BT side on power-off | **ported** | thwonp/linux-mainline-sprd @ e718956edd4befd7cc71a5aed518eeef74066e73 (branch `rotate-fixes`, unchanged) | thwonp | GPL-2.0 |
-| `0023` | soc: sprd: audcp-boot: wait for the subsystem to power up before exposing it | **ported** | beebono/linux-mainline-sprd @ 8a03a4c613c95cf7cb045247b5759187309c1dd9 (branch `emmc-cfw`, unchanged) | Noxwell (beebono) | GPL-2.0 |
-| `0024` | soc: sprd: audcp-boot: wake the subsystem before exposing it | **ported** | beebono/linux-mainline-sprd @ f707b6e24ccdab6c481a287542687b42e2e91c84 (branch `emmc-cfw`, unchanged) | Noxwell (beebono) | GPL-2.0 |
 | `0025` | ASoC: sprd-codec: wait for the audio DSP, take the AGDSP vote first | **ours** | pocket-ui kit/t618-kernel2-next patch 0014 (same approach as crackerjacques' 736addef62) | Robby Czesany | GPL-2.0 |
 | `0026` | ASoC: sprd-codec: hold the audio DSP by a managed device link | **ours** | pocket-ui kit/t618-kernel2-next patch 0015 | Robby Czesany | GPL-2.0 |
 | `0027` | usb: musb: sprd: ask the engine to clear an aborted channel | **ported** | crackerjacques/linux-mainline-sprd @ e10af23d78d8f6bdb5387b13d16a9073fcfa2fe1 (unchanged) | crackerjacques | GPL-2.0 |
@@ -75,3 +72,13 @@ All 21 patches in `patches/series` apply in order with `patch -p1` on top of `be
 | `0032` | usb: typec: tcpm: sc27xx: do not latch vbus_on when the boost fails | **ported** | crackerjacques/linux-mainline-sprd @ e5b6608fd8bad799acc506ee9c0eb4a1a6f26b0d (unchanged) | crackerjacques | GPL-2.0 |
 
 Paths in the Source / Reference column are relative to `projects/ROCKNIX/` in `beebono/distribution`. Patch `0006` touches the Qualcomm `drm/msm` driver, which this configuration does not build; it is kept here because beebono's build applies it.
+
+## Drop-in patches (not part of the card's modules)
+
+These patches live in `patches/dropins/`. They are not applied by `scripts/build.sh`; each builds one module that pocket-ui ships as an optional drop-in on top of the card (the card itself carries beebono's module).
+
+| Patch | Subject | Kind | Source | Author | License |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `dropins/0022` | Bluetooth: btsprdsdio: stop the firmware's BT side on power-off | **ported** | thwonp/linux-mainline-sprd @ e718956edd4befd7cc71a5aed518eeef74066e73 (branch `rotate-fixes`, unchanged) | thwonp | GPL-2.0 |
+| `dropins/0023` | soc: sprd: audcp-boot: wait for the subsystem to power up before exposing it | **ported** | beebono/linux-mainline-sprd @ 8a03a4c613c95cf7cb045247b5759187309c1dd9 (branch `emmc-cfw`, unchanged) | Noxwell (beebono) | GPL-2.0 |
+| `dropins/0024` | soc: sprd: audcp-boot: wake the subsystem before exposing it | **ported** | beebono/linux-mainline-sprd @ f707b6e24ccdab6c481a287542687b42e2e91c84 (branch `emmc-cfw`, unchanged) | Noxwell (beebono) | GPL-2.0 |

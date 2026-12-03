@@ -20,11 +20,6 @@
 0019-wifi-sc23xx-reorder-do-not-push-the-hole-timeout-out.patch
 0020-wifi-sc23xx-sdio-run-the-data-TX-thread-at-nice-20-l.patch
 0021-wifi-sc23xx-sdio-send-data-frames-in-batches-without.patch
-# Bluetooth
-0022-Bluetooth-btsprdsdio-stop-the-firmware-s-BT-side-on-power-off.patch
-# Audio DSP boot
-0023-soc-sprd-audcp-boot-wait-for-the-subsystem-to-power-up.patch
-0024-soc-sprd-audcp-boot-wake-the-subsystem-before-exposing-it.patch
 # Audio codec: wait for the audio DSP instead of stalling the boot
 0025-ASoC-sprd-codec-wait-for-the-audio-DSP-take-the-AGDSP-vote-first.patch
 0026-ASoC-sprd-codec-hold-the-audio-DSP-by-a-managed-device-link.patch
