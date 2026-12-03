@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * RG Rotate: debounce every key for 15 ms instead of 2 ms.
+ *
+ * The switches bounce for up to about 10 ms on release; at 2 ms a release
+ * can come back as a second press (one A press counted twice). All 16 pad
+ * keys plus volume and power get 15 ms; the swivel keeps its 10 ms.
+ *
+ * Same values as thwonp/plorpOS d308607fd "Rotate: 15 ms key debounce, so
+ * a release no longer bounces into a second press" by Thwonp.
+ */
+/dts-v1/;
+/plugin/;
+
+&{/gpio-keys-gamepad/btn-dpad-up}    { debounce-interval = <15>; };
+&{/gpio-keys-gamepad/btn-dpad-down}  { debounce-interval = <15>; };
+&{/gpio-keys-gamepad/btn-dpad-left}  { debounce-interval = <15>; };
+&{/gpio-keys-gamepad/btn-dpad-right} { debounce-interval = <15>; };
+&{/gpio-keys-gamepad/btn-a}          { debounce-interval = <15>; };
+&{/gpio-keys-gamepad/btn-b}          { debounce-interval = <15>; };
+&{/gpio-keys-gamepad/btn-x}          { debounce-interval = <15>; };
+&{/gpio-keys-gamepad/btn-y}          { debounce-interval = <15>; };
+&{/gpio-keys-gamepad/btn-tl}         { debounce-interval = <15>; };
+&{/gpio-keys-gamepad/btn-tr}         { debounce-interval = <15>; };
+&{/gpio-keys-gamepad/btn-tl2}        { debounce-interval = <15>; };
+&{/gpio-keys-gamepad/btn-tr2}        { debounce-interval = <15>; };
+&{/gpio-keys-gamepad/btn-select}     { debounce-interval = <15>; };
+&{/gpio-keys-gamepad/btn-start}      { debounce-interval = <15>; };
+&{/gpio-keys-gamepad/btn-mode}       { debounce-interval = <15>; };
+&{/gpio-keys-gamepad/btn-thumbr}     { debounce-interval = <15>; };
+&{/gpio-keys-system/key-volumedown}  { debounce-interval = <15>; };
+&{/gpio-keys-system/key-volumeup}    { debounce-interval = <15>; };
+&{/gpio-keys-system/key-power}       { debounce-interval = <15>; };

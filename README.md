@@ -39,6 +39,10 @@ beebono's tree declares `0xc0000000` bytes of DRAM at `0x80000000`; stock Androi
 
 beebono's tree names the Goodix GT911's INT pad (`ap_gpio 144`) only as `irq-gpios`, which the goodix driver uses for the reset-time I2C address selection. Its interrupt comes from `interrupts`/`interrupt-parent`; without them the driver polls the panel over I2C 60 times a second for as long as it runs (a kworker in `input_dev_poller_work`, always in D state). `dts/rgrotate-touch-irq.dtso` adds both properties, the same change as crackerjacques' commit `eeb83f0d03` in `thwonp/linux-mainline-sprd` ("arm64: dts: sprd: rg-rotate: wire the goodix touchscreen IRQ"). The trigger type is a placeholder: the driver uses the one the controller's own configuration asks for.
 
+## Key Debounce Overlay
+
+beebono's tree debounces every key for 2 ms. The RG Rotate's switches bounce for up to about 10 ms on release, so a release can come back as a second press (one A press counted twice). `dts/rgrotate-key-debounce.dtso` sets 15 ms for the 16 gamepad keys, volume and power; the swivel keeps its 10 ms. These are the values of Thwonp's commit `d308607fd` in `thwonp/plorpOS` ("Rotate: 15 ms key debounce, so a release no longer bounces into a second press").
+
 ## The Wi-Fi Backport
 
 Patches `0012`-`0021` change only `drivers/net/wireless/unisoc` and `drivers/net/wireless/sprdwcn`, which build as modules, so `KERNEL` stays beebono's byte for byte. `0012` brings the Wi-Fi driver changes of `thwonp/linux-mainline-sprd` (Linux 7.2) to this 7.1 tree; `0013`-`0021` are pocket-ui's Wi-Fi patches from the RG556 kernel, which uses the same SC2355 driver (TCP ACK filtering, receive through threaded NAPI with GRO, batched transmit without a copy, and more).
