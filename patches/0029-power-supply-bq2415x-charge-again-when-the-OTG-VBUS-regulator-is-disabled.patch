@@ -1,0 +1,45 @@
+From 27f1712f71c7a7c12dc2ef280fa841df07dfaf08 Mon Sep 17 00:00:00 2001
+From: thwonp <asiracuse@empireai.edu>
+Date: Sat, 17 Oct 2026 15:00:04 -0400
+Subject: [PATCH] power: supply: bq2415x: charge again when the OTG VBUS
+ regulator is disabled
+
+Disabling the usb-otg-vbus regulator set BQ2415X_MODE_OFF, which also
+disables the charger. Without automode (no notifier on the RG Rotate)
+nothing enables it again, so after the first USB host session the device
+did not charge until a reboot even with a 1.5 A charger attached.
+
+Restore the probe defaults instead: boost off, charger on with the DT
+limits.
+
+Origin: ported (thwonp/linux-mainline-sprd @ 27f1712f71c7a7c12dc2ef280fa841df07dfaf08, applied unchanged to beebono's 7.1.0-rc1 tree 464b3e7)
+---
+ drivers/power/supply/bq2415x_charger.c | 14 +++++++++++++-
+ 1 file changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/power/supply/bq2415x_charger.c b/drivers/power/supply/bq2415x_charger.c
+index 4aefd94139e0..5528d90d69b8 100644
+--- a/drivers/power/supply/bq2415x_charger.c
++++ b/drivers/power/supply/bq2415x_charger.c
+@@ -868,8 +868,20 @@ static int bq2415x_vbus_enable(struct regulator_dev *rdev)
+ static int bq2415x_vbus_disable(struct regulator_dev *rdev)
+ {
+ 	struct bq2415x_device *bq = rdev_get_drvdata(rdev);
++	int ret;
++
++	/*
++	 * Back to charging, not BQ2415X_MODE_OFF: that also disables the
++	 * charger, and without automode nothing enables it again, so the
++	 * device stopped charging after its first USB host session until a
++	 * reboot. The probe defaults are what it charged with before boost.
++	 */
++	ret = bq2415x_set_defaults(bq);
++	if (ret < 0)
++		return ret;
++	bq->mode = BQ2415X_MODE_NONE;
+ 
+-	return bq2415x_set_mode(bq, BQ2415X_MODE_OFF);
++	return 0;
+ }
+ 
+ static int bq2415x_vbus_is_enabled(struct regulator_dev *rdev)

@@ -1,0 +1,38 @@
+From 7fb7ca4ed292192f4981f444fe39e02c545e52ee Mon Sep 17 00:00:00 2001
+From: Tomonori Nakagawa <jack@supremeoverlordjabs.co>
+Date: Tue, 13 Oct 2026 13:45:35 +0900
+Subject: [PATCH] power: supply: bq2415x: tell the regulator core how slow the
+ boost is
+
+The OTG boost needs about 270ms from the OPA_MODE write until REG_STATUS
+reports it up, measured on a Unisoc T618 handheld. bq2415x_vbus_desc has
+no enable_time, so regulator_enable() returns while the rail is still
+rising and the consumer starts using a port that has no power yet. On
+this board tcpm switches the data role 1.1ms after set_vbus() returns.
+
+Declare 300ms so the core waits.
+Signed-off-by: Tomonori Nakagawa <jack@supremeoverlordjabs.co>
+
+Origin: ported (crackerjacques/linux-mainline-sprd @ 7fb7ca4ed292192f4981f444fe39e02c545e52ee, applied unchanged to beebono's 7.1.0-rc1 tree 464b3e7)
+---
+ drivers/power/supply/bq2415x_charger.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/power/supply/bq2415x_charger.c b/drivers/power/supply/bq2415x_charger.c
+index 4aefd94139e0..1e74154eb911 100644
+--- a/drivers/power/supply/bq2415x_charger.c
++++ b/drivers/power/supply/bq2415x_charger.c
+@@ -898,6 +898,13 @@ static const struct regulator_desc bq2415x_vbus_desc = {
+ 	.ops		= &bq2415x_vbus_ops,
+ 	.fixed_uV	= 5000000,
+ 	.n_voltages	= 1,
++	/*
++	 * Measured on a T618 handheld: REG_STATUS reports the boost up about
++	 * 270ms after OPA_MODE is written. Without this, regulator_enable()
++	 * returns while the rail is still coming up and the consumer starts
++	 * using a port that has no power yet.
++	 */
++	.enable_time	= 300000,
+ };
+ 
+ static int bq2415x_register_vbus_regulator(struct bq2415x_device *bq)

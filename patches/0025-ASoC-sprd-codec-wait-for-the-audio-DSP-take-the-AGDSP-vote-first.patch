@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robby Czesany <239660374+robbyczgw-cla@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 18:51:42 +0100
+Subject: [PATCH] ASoC: sprd-codec: wait for the audio DSP, take the AGDSP vote
+ first
+
+On the T618 the AGDSP is booted by sprd-audcp-boot, a module, which is also
+the power domain of the codec's digital part. The built-in codec probes long
+before it: agdsp_access_enable() spins 5 s with a spinlock held, fails with
+-EBUSY, and the lifetime AGDSP vote that keeps DP register access safe is
+lost. Before anything is set up, defer the probe (plain -EPROBE_DEFER, never
+-ETIMEDOUT) until the power-domain provider is bound (its lock only tried, so
+the deferred-probe worker never waits behind its firmware request), then take
+the vote. A DSP that still does not wake is not retried: the codec registers
+without the vote as before. A probe that fails later gives the vote back.
+Without a power-domains entry nothing changes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+Origin: ours (pocket-ui kit/t618-kernel2-next patch 0014, written for kernel 2 on thwonp's 7.2.9; applies unchanged to 7.1. Same approach as crackerjacques' 736addef62 in crackerjacques/linux-mainline-sprd: defer until the audcp power-domain provider is bound)
+---
+ sound/soc/sprd/vendor/sprd-codec.c | 81 +++++++++++++++++++++++++++---
+ 1 file changed, 75 insertions(+), 6 deletions(-)
+
+diff --git a/sound/soc/sprd/vendor/sprd-codec.c b/sound/soc/sprd/vendor/sprd-codec.c
+index 0d39b9b89..569305b57 100755
+--- a/sound/soc/sprd/vendor/sprd-codec.c
++++ b/sound/soc/sprd/vendor/sprd-codec.c
+@@ -4180,8 +4180,55 @@ static int sprd_codec_ana_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
++/*
++ * The AGDSP is booted by sprd-audcp-boot (a module on the T618), which is also
++ * the power domain of the codec's digital part. Until that driver is bound the
++ * DSP cannot wake: agdsp_access_enable() below would spin for 5 s with a
++ * spinlock held, fail with -EBUSY and the lifetime AGDSP vote would be lost
++ * (unsafe DP register access later). Wait for the domain's provider instead.
++ * Returns 0 when it is bound (or the digital part names no power domain, as
++ * before), -EPROBE_DEFER otherwise. This is a plain -EPROBE_DEFER, never
++ * -ETIMEDOUT: the codec waits for the module however late it loads; its bind
++ * triggers the retry. The provider's lock is only tried, so the deferred-probe
++ * worker never waits behind its probe (which may wait for firmware); when it
++ * is held, the unlocked device_is_bound() snapshot answers (it turns true only
++ * once a probe succeeded; the provider is never unbound on this hardware).
++ */
++static int sprd_codec_audcp_ready(struct device_node *np)
++{
++	struct device_node *dig_np;
++	struct of_phandle_args pd;
++	struct platform_device *prov;
++	bool ready;
++	int ret;
++
++	dig_np = of_parse_phandle(np, "digital-codec", 0);
++	if (!dig_np)
++		return 0;	/* the probe reports this itself */
++	ret = of_parse_phandle_with_args(dig_np, "power-domains",
++					 "#power-domain-cells", 0, &pd);
++	of_node_put(dig_np);
++	if (ret)
++		return 0;
++	prov = of_find_device_by_node(pd.np);
++	of_node_put(pd.np);
++	if (!prov)
++		return -EPROBE_DEFER;
++	if (device_trylock(&prov->dev)) {
++		ready = device_is_bound(&prov->dev);
++		device_unlock(&prov->dev);
++	} else {
++		ready = device_is_bound(&prov->dev);
++	}
++	put_device(&prov->dev);
++	if (!ready)
++		pr_info("%s: waiting for the audio DSP (sprd-audcp-boot)\n",
++			__func__);
++	return ready ? 0 : -EPROBE_DEFER;
++}
++
+ /* This @pdev is the one corresponding to analog part dt node. */
+-static int sprd_codec_probe(struct platform_device *pdev)
++static int __sprd_codec_probe(struct platform_device *pdev, int vote)
+ {
+ 	struct sprd_codec_priv *sprd_codec;
+ 	int ret;
+@@ -4298,12 +4345,10 @@ static int sprd_codec_probe(struct platform_device *pdev)
+ 	 * codec register reads/writes from any context are safe. Per-access
+ 	 * enable/disable pairs elsewhere just nest on top (cnt >= 2 -> 1).
+ 	 */
+-	ret = agdsp_access_enable();
+-	if (ret == -EPROBE_DEFER)
+-		return ret;
+-	if (ret)
++	/* the vote itself was taken (or given up) at the top of the probe */
++	if (vote)
+ 		pr_err("%s: could not pin AGDSP awake (%d); DP reg access may be unsafe\n",
+-		       __func__, ret);
++		       __func__, vote);
+ 
+ 	ana_chip_id  = sci_get_ana_chip_id() >> 16;
+ 	pr_info("ana_chip_id is 0x%x\n", ana_chip_id);
+@@ -4335,6 +4380,30 @@ static int sprd_codec_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
++/*
++ * First, before anything is set up (a deferred probe repeats nothing): wait for
++ * the DSP's driver, then take the lifetime AGDSP vote (see __sprd_codec_probe).
++ * Only "not set up yet" (-EPROBE_DEFER) defers; a DSP that does not wake even
++ * after its driver bound is not retried (each try spins up to 5 s): the codec
++ * registers without the vote and says so, as it always did. A probe that fails
++ * later gives the vote back.
++ */
++static int sprd_codec_probe(struct platform_device *pdev)
++{
++	int ret, vote;
++
++	ret = sprd_codec_audcp_ready(pdev->dev.of_node);
++	if (ret)
++		return ret;
++	vote = agdsp_access_enable();
++	if (vote == -EPROBE_DEFER)
++		return vote;
++	ret = __sprd_codec_probe(pdev, vote);
++	if (ret && !vote)
++		agdsp_access_disable();
++	return ret;
++}
++
+ static void sprd_codec_remove(struct platform_device *pdev)
+ {
+ 	struct sprd_codec_priv *sprd_codec = platform_get_drvdata(pdev);

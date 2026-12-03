@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robby Czesany <239660374+robbyczgw-cla@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 19:58:44 +0100
+Subject: [PATCH] ASoC: sprd-codec: hold the audio DSP by a managed device
+ link, not a bare bound check
+
+Sol review: device_is_bound() on the provider (its lock only tried)
+could pass while sprd-audcp-boot is being unbound. Once the provider
+is bound, add a managed link codec -> provider (AUTOREMOVE_CONSUMER): an
+unbind of the provider then unbinds the codec first. Ready only when the
+link reports the supplier (CONSUMER_PROBE); otherwise defer and leave the
+link to the driver core, which drops it for a failed probe (deleting a
+managed link here would WARN). Not bound yet: defer, no link. A refused
+link falls back to the bound check.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+Origin: ours (pocket-ui kit/t618-kernel2-next patch 0015, follow-up to 0025 after review; applies unchanged to 7.1)
+---
+ sound/soc/sprd/vendor/sprd-codec.c | 36 +++++++++++++++++++++---------
+ 1 file changed, 26 insertions(+), 10 deletions(-)
+
+diff --git a/sound/soc/sprd/vendor/sprd-codec.c b/sound/soc/sprd/vendor/sprd-codec.c
+index 569305b57..225c05e3f 100755
+--- a/sound/soc/sprd/vendor/sprd-codec.c
++++ b/sound/soc/sprd/vendor/sprd-codec.c
+@@ -4194,11 +4194,12 @@ static int sprd_codec_ana_probe(struct platform_device *pdev)
+  * is held, the unlocked device_is_bound() snapshot answers (it turns true only
+  * once a probe succeeded; the provider is never unbound on this hardware).
+  */
+-static int sprd_codec_audcp_ready(struct device_node *np)
++static int sprd_codec_audcp_ready(struct device *dev, struct device_node *np)
+ {
+ 	struct device_node *dig_np;
+ 	struct of_phandle_args pd;
+ 	struct platform_device *prov;
++	struct device_link *link;
+ 	bool ready;
+ 	int ret;
+ 
+@@ -4214,16 +4215,31 @@ static int sprd_codec_audcp_ready(struct device_node *np)
+ 	of_node_put(pd.np);
+ 	if (!prov)
+ 		return -EPROBE_DEFER;
+-	if (device_trylock(&prov->dev)) {
+-		ready = device_is_bound(&prov->dev);
+-		device_unlock(&prov->dev);
+-	} else {
+-		ready = device_is_bound(&prov->dev);
++	/*
++	 * Not bound yet: defer without touching links (the common case at boot).
++	 * Bound: add a managed device link codec -> provider. With it, an unbind
++	 * of the provider unbinds the codec first, so the provider stays usable
++	 * while the codec is bound (a bare device_is_bound() alone could pass
++	 * during the provider's teardown). The link must name the supplier as
++	 * there (CONSUMER_PROBE); if not (it is being unbound), defer and leave
++	 * the link to the driver core, which drops AUTOREMOVE_CONSUMER links of
++	 * a failed probe (device_link_del() here would WARN on a managed link).
++	 * A refused link (e.g. a cycle) falls back to the bound check alone.
++	 */
++	ready = device_is_bound(&prov->dev);
++	if (ready) {
++		link = device_link_add(dev, &prov->dev,
++				       DL_FLAG_AUTOREMOVE_CONSUMER);
++		if (!link)
++			dev_warn(dev, "no device link to the audio DSP (%s)\n",
++				 dev_name(&prov->dev));
++		else if (link->status != DL_STATE_CONSUMER_PROBE)
++			ready = false;
+ 	}
+-	put_device(&prov->dev);
+ 	if (!ready)
+-		pr_info("%s: waiting for the audio DSP (sprd-audcp-boot)\n",
+-			__func__);
++		pr_info_once("%s: waiting for the audio DSP (sprd-audcp-boot)\n",
++			     __func__);
++	put_device(&prov->dev);
+ 	return ready ? 0 : -EPROBE_DEFER;
+ }
+ 
+@@ -4392,7 +4408,7 @@ static int sprd_codec_probe(struct platform_device *pdev)
+ {
+ 	int ret, vote;
+ 
+-	ret = sprd_codec_audcp_ready(pdev->dev.of_node);
++	ret = sprd_codec_audcp_ready(&pdev->dev, pdev->dev.of_node);
+ 	if (ret)
+ 		return ret;
+ 	vote = agdsp_access_enable();

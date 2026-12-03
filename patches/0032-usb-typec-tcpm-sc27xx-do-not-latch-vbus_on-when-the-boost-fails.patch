@@ -1,0 +1,63 @@
+From e5b6608fd8bad799acc506ee9c0eb4a1a6f26b0d Mon Sep 17 00:00:00 2001
+From: crackerjacques <jack@supremeoverlordjabs.co>
+Date: Tue, 13 Oct 2026 13:45:35 +0900
+Subject: [PATCH] usb: typec: tcpm: sc27xx: do not latch vbus_on when the boost
+ fails
+
+sc27xx_pd_set_vbus() set pd->vbus_on to the requested value before asking
+the regulator, and left it there when the request failed. The function
+starts with
+
+	if (!pd->vbus || pd->vbus_on == on)
+		goto out;
+
+so one failed enable is enough to make every later call short-circuit and
+return success while the port stays unpowered, for the rest of the boot.
+Nothing was logged either, so from tcpm's side the port simply had no
+device on it.
+
+A hub with its own supply reaches this: it back-feeds VBUS, the boost
+cannot bring the rail up against it, and from then on the port is dead
+even after the hub is unplugged.
+
+Set vbus_on only once the regulator agreed, and say so when it does not.
+
+Signed-off-by: crackerjacques <jack@supremeoverlordjabs.co>
+
+Origin: ported (crackerjacques/linux-mainline-sprd @ e5b6608fd8bad799acc506ee9c0eb4a1a6f26b0d, applied unchanged to beebono's 7.1.0-rc1 tree 464b3e7)
+---
+ drivers/usb/typec/tcpm/sc27xx_pd.c | 15 ++++++++++++---
+ 1 file changed, 12 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/usb/typec/tcpm/sc27xx_pd.c b/drivers/usb/typec/tcpm/sc27xx_pd.c
+index cb0f7a377df2..d14f335b3bd1 100644
+--- a/drivers/usb/typec/tcpm/sc27xx_pd.c
++++ b/drivers/usb/typec/tcpm/sc27xx_pd.c
+@@ -456,15 +456,24 @@ static int sc27xx_pd_set_vbus(struct tcpc_dev *tcpc, bool on, bool charge)
+ 	if (!pd->vbus || pd->vbus_on == on)
+ 		goto out;
+ 
+-	pd->vbus_on = on;
+-
+ 	if (on)
+ 		ret = regulator_enable(pd->vbus);
+ 	else
+ 		ret = regulator_disable(pd->vbus);
+ 
+-	if (ret < 0)
++	if (ret < 0) {
++		/*
++		 * Leave vbus_on alone, so the next call actually retries. Had
++		 * it been set up front, the test above would short-circuit for
++		 * ever after one failure and hand tcpm a success while the
++		 * port stayed dead.
++		 */
++		dev_err(pd->dev, "cannot turn VBUS %s: %d\n",
++			on ? "on" : "off", ret);
+ 		goto out;
++	}
++
++	pd->vbus_on = on;
+ 
+ 	/* no VBUS interrupts are sent, so polling is needed */
+ 	if (!pd->detect_pending) {

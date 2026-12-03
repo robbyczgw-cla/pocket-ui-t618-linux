@@ -25,3 +25,14 @@
 # Audio DSP boot
 0023-soc-sprd-audcp-boot-wait-for-the-subsystem-to-power-up.patch
 0024-soc-sprd-audcp-boot-wake-the-subsystem-before-exposing-it.patch
+# Audio codec: wait for the audio DSP instead of stalling the boot
+0025-ASoC-sprd-codec-wait-for-the-audio-DSP-take-the-AGDSP-vote-first.patch
+0026-ASoC-sprd-codec-hold-the-audio-DSP-by-a-managed-device-link.patch
+# USB DMA
+0027-usb-musb-sprd-ask-the-engine-to-clear-an-aborted-channel.patch
+0028-usb-musb-sprd_dma-abort-a-still-busy-channel-instead-of-BUG.patch
+# OTG boost and Type-C
+0029-power-supply-bq2415x-charge-again-when-the-OTG-VBUS-regulator-is-disabled.patch
+0030-power-supply-bq2415x-boost-off-at-shutdown.patch
+0031-power-supply-bq2415x-tell-the-regulator-core-how-slow-the-boost-is.patch
+0032-usb-typec-tcpm-sc27xx-do-not-latch-vbus_on-when-the-boost-fails.patch

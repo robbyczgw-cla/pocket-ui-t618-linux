@@ -1,0 +1,56 @@
+From 2d9b47356450e4eb0274a8356357b936a76ad322 Mon Sep 17 00:00:00 2001
+From: thwonp <asiracuse@empireai.edu>
+Date: Mon, 26 Oct 2026 01:12:33 -0400
+Subject: [PATCH] usb: musb: sprd_dma: abort a still-busy channel instead of
+ BUG() when programming it (plorpos-3yv.88)
+
+snd-usb-audio stopping a stream unlinks its URBs; musb_cleanup_urb then
+starts the next URB on a TX channel that still counted as busy, and the
+BUG_ON in dma_channel_program panicked the kernel - on every stream stop
+with a USB DAC attached, including at boot (bootloop) and after resume.
+Warn (ratelimited), stop the stale transfer and program the new one.
+
+Origin: ported (thwonp/linux-mainline-sprd @ 2d9b47356450e4eb0274a8356357b936a76ad322, applied unchanged to beebono's 7.1.0-rc1 tree 464b3e7)
+---
+ drivers/usb/musb/sprd_dma.c | 22 ++++++++++++++++++++--
+ 1 file changed, 20 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/usb/musb/sprd_dma.c b/drivers/usb/musb/sprd_dma.c
+index 4d218d16493c..64bf5d398544 100644
+--- a/drivers/usb/musb/sprd_dma.c
++++ b/drivers/usb/musb/sprd_dma.c
+@@ -184,14 +184,32 @@ static void configure_channel(struct dma_channel *channel,
+ 	}
+ }
+ 
++static int dma_channel_abort(struct dma_channel *channel);
++
+ static int dma_channel_program(struct dma_channel *channel,
+ 				u16 packet_sz, u8 mode,
+ 				dma_addr_t dma_addr, u32 len)
+ {
+ 	struct sprd_musb_dma_channel *musb_channel = channel->private_data;
++	struct musb *musb = musb_channel->controller->private_data;
+ 
+-	BUG_ON(channel->status == MUSB_DMA_STATUS_UNKNOWN ||
+-		channel->status == MUSB_DMA_STATUS_BUSY);
++	if (WARN_ON_ONCE(channel->status == MUSB_DMA_STATUS_UNKNOWN))
++		return false;
++
++	/*
++	 * Still busy: a transfer the host side has already moved on from.
++	 * snd-usb-audio stopping a stream unlinks its URBs, and the next one
++	 * was started here while the channel still counted as busy - a BUG_ON
++	 * that panicked the kernel whenever a USB DAC's stream stopped. Stop
++	 * the stale transfer and program the new one.
++	 */
++	if (channel->status == MUSB_DMA_STATUS_BUSY) {
++		dev_warn_ratelimited(musb->controller,
++				     "dma: ep%d %s channel still busy, aborting it\n",
++				     musb_channel->epnum,
++				     musb_channel->transmit ? "tx" : "rx");
++		dma_channel_abort(channel);
++	}
+ 
+ 	channel->actual_len = 0;
+ 	musb_channel->start_addr = (u32)dma_addr;

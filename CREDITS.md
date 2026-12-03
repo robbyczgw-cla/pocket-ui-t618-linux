@@ -65,5 +65,13 @@ All 21 patches in `patches/series` apply in order with `patch -p1` on top of `be
 | `0022` | Bluetooth: btsprdsdio: stop the firmware's BT side on power-off | **ported** | thwonp/linux-mainline-sprd @ e718956edd4befd7cc71a5aed518eeef74066e73 (branch `rotate-fixes`, unchanged) | thwonp | GPL-2.0 |
 | `0023` | soc: sprd: audcp-boot: wait for the subsystem to power up before exposing it | **ported** | beebono/linux-mainline-sprd @ 8a03a4c613c95cf7cb045247b5759187309c1dd9 (branch `emmc-cfw`, unchanged) | Noxwell (beebono) | GPL-2.0 |
 | `0024` | soc: sprd: audcp-boot: wake the subsystem before exposing it | **ported** | beebono/linux-mainline-sprd @ f707b6e24ccdab6c481a287542687b42e2e91c84 (branch `emmc-cfw`, unchanged) | Noxwell (beebono) | GPL-2.0 |
+| `0025` | ASoC: sprd-codec: wait for the audio DSP, take the AGDSP vote first | **ours** | pocket-ui kit/t618-kernel2-next patch 0014 (same approach as crackerjacques' 736addef62) | Robby Czesany | GPL-2.0 |
+| `0026` | ASoC: sprd-codec: hold the audio DSP by a managed device link | **ours** | pocket-ui kit/t618-kernel2-next patch 0015 | Robby Czesany | GPL-2.0 |
+| `0027` | usb: musb: sprd: ask the engine to clear an aborted channel | **ported** | crackerjacques/linux-mainline-sprd @ e10af23d78d8f6bdb5387b13d16a9073fcfa2fe1 (unchanged) | crackerjacques | GPL-2.0 |
+| `0028` | usb: musb: sprd_dma: abort a still-busy channel instead of BUG() | **ported** | thwonp/linux-mainline-sprd @ 2d9b47356450e4eb0274a8356357b936a76ad322 (unchanged) | thwonp | GPL-2.0 |
+| `0029` | power: supply: bq2415x: charge again when the OTG VBUS regulator is disabled | **ported** | thwonp/linux-mainline-sprd @ 27f1712f71c7a7c12dc2ef280fa841df07dfaf08 (unchanged) | thwonp | GPL-2.0 |
+| `0030` | power: supply: bq2415x: boost off at shutdown | **ported** | thwonp/linux-mainline-sprd @ fedeb60b65055aacc35f4231692f808748c5de31 (unchanged) | thwonp | GPL-2.0 |
+| `0031` | power: supply: bq2415x: tell the regulator core how slow the boost is | **ported** | crackerjacques/linux-mainline-sprd @ 7fb7ca4ed292192f4981f444fe39e02c545e52ee (unchanged) | crackerjacques (Tomonori Nakagawa) | GPL-2.0 |
+| `0032` | usb: typec: tcpm: sc27xx: do not latch vbus_on when the boost fails | **ported** | crackerjacques/linux-mainline-sprd @ e5b6608fd8bad799acc506ee9c0eb4a1a6f26b0d (unchanged) | crackerjacques | GPL-2.0 |
 
 Paths in the Source / Reference column are relative to `projects/ROCKNIX/` in `beebono/distribution`. Patch `0006` touches the Qualcomm `drm/msm` driver, which this configuration does not build; it is kept here because beebono's build applies it.

@@ -1,0 +1,73 @@
+From e10af23d78d8f6bdb5387b13d16a9073fcfa2fe1 Mon Sep 17 00:00:00 2001
+From: crackerjacques <jack@supremeoverlordjabs.co>
+Date: Thu, 15 Oct 2026 11:45:08 +0900
+Subject: [PATCH] usb: musb: sprd: ask the engine to clear an aborted channel
+
+dma_channel_abort() zeroes the link list pointer and the transfer address
+and marks the channel free, but never asks the engine to clear the
+channel, so the channel stays enabled on the descriptor that was just
+zeroed. configure_channel() starts a channel by ORing CHN_EN into
+MUSB_DMA_CHN_CFG, which produces no edge where it is already set, so the
+channel never runs again: transfers are submitted and never complete.
+
+The rest of the sequence is already here. The engine answers a clear
+request with CHN_CLEAR_INT_MASK_STATUS, sprd_musb_dma_interrupt()
+disables the channel from there, and configure_channel() drops a CHN_CLR
+left over from it before starting. Only the request was missing, which
+left both of those waiting on something that never happened.
+
+The core sets MUSB_DMA_STATUS_CORE_ABORT before aborting from its error
+paths -- see the status handling in musb_host_tx() and musb_host_rx() --
+so a channel aborted after an error never reached the MUSB_DMA_STATUS_BUSY
+branch at all and nothing was done for it. Cover that status too.
+
+On a Unisoc T618 handheld this showed up as a USB ethernet adapter that
+came up, took a DHCP lease, answered a few pings and then stopped moving
+packets for good, with the netdev watchdog firing every five seconds and
+r8152 resetting the device in a loop. r8152 also resets the device during
+probe, which aborts whatever is in flight, so the adapter often never
+transmitted at all, and a reboot did not help because that reset happens
+every time. The same adapter works on the vendor kernel, whose driver
+asks for the clear here.
+
+Signed-off-by: crackerjacques <jack@supremeoverlordjabs.co>
+
+Origin: ported (crackerjacques/linux-mainline-sprd @ e10af23d78d8f6bdb5387b13d16a9073fcfa2fe1, applied unchanged to beebono's 7.1.0-rc1 tree 464b3e7)
+---
+ drivers/usb/musb/sprd_dma.c | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/drivers/usb/musb/sprd_dma.c b/drivers/usb/musb/sprd_dma.c
+index 4d218d16493c..e216c72fa769 100644
+--- a/drivers/usb/musb/sprd_dma.c
++++ b/drivers/usb/musb/sprd_dma.c
+@@ -212,6 +212,29 @@ static int dma_channel_abort(struct dma_channel *channel)
+ 	u8 bchannel = musb_channel->idx;
+ 	int offset;
+ 	u16 csr;
++	u32 pause;
++
++	/*
++	 * Ask the engine to clear the channel. It answers with
++	 * CHN_CLEAR_INT_MASK_STATUS, and sprd_musb_dma_interrupt() disables
++	 * the channel from there; configure_channel() clears a CHN_CLR left
++	 * over from this before starting the channel again. Both of those
++	 * halves are already here, but nothing asked for the clear, so the
++	 * interrupt never came, the channel stayed enabled on a descriptor
++	 * that had just been zeroed, and configure_channel() only ORs CHN_EN
++	 * back into a register where it is already set -- no edge, no
++	 * transfer. Anything submitted afterwards never completes.
++	 *
++	 * The core also sets MUSB_DMA_STATUS_CORE_ABORT before aborting on
++	 * its error paths, which is every abort the host side does, so the
++	 * clear has to cover that status too.
++	 */
++	if (channel->status == MUSB_DMA_STATUS_BUSY ||
++	    channel->status == MUSB_DMA_STATUS_CORE_ABORT) {
++		pause = musb_readl(mbase, MUSB_DMA_CHN_PAUSE(bchannel));
++		pause |= CHN_CLR;
++		musb_writel(mbase, MUSB_DMA_CHN_PAUSE(bchannel), pause);
++	}
+ 
+ 	if (channel->status == MUSB_DMA_STATUS_BUSY) {
+ 		if (musb_channel->transmit) {
