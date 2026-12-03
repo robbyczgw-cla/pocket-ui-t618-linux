@@ -164,10 +164,10 @@ Useful options: `--work DIR` (build directory, default `build/work`), `--out DIR
 
 Verified in a clean `debian:trixie-slim` container using the command above, starting from a fresh checkout of this repository:
 
-- **`KERNEL`**: byte-identical to the card's `KERNEL` (SHA-256 `4d80a6897df2eecbe092f693b5ae67a3f02aa5f7a2096a312e3491499a6873a3`, which is also the `KERNEL` from beebono's release image).
+- **`KERNEL`**: SHA-256 `24be9b9c0674e5447cf0520ed426636b5c811dba205b741bf2c62f8da9ae7895`, the same from two clean builds. With patches `0025`-`0032` and the configuration changes it differs from beebono's release `KERNEL` (`4d80a6897df2eecbe092f693b5ae67a3f02aa5f7a2096a312e3491499a6873a3`); without them (branch `main`) the build gives exactly beebono's.
 - **`ums512-rg-rotate.dtb`**: byte-identical to the card's device tree, and the tree before the overlays (`ums512-rg-rotate.beebono.dtb`) is byte-identical to beebono's.
 - **Modules**: all 299 modules are byte-identical (298 in-tree modules after `strip --strip-debug`, plus `mali_kbase.ko` when built in ROCKNIX's CI directory). Built in another directory, `mali_kbase.ko` differs only in the source paths it embeds.
-- **`modules.builtin`, `modules.builtin.modinfo`**: byte-identical.
+- **`modules.builtin`, `modules.builtin.modinfo`**: as listed in `expected/card.sha256`; they gain `ramoops` and `reed_solomon` (now built in).
 - **Not compared**: `modules.order` (ROCKNIX writes its own in packaging order, including `mali_kbase`) and the `depmod` index files, which ROCKNIX generates when assembling `SYSTEM`.
 
 Alongside the same compiler and configuration, three details make this reproducible:

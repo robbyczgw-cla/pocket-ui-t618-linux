@@ -1,4 +1,4 @@
-4d80a6897df2eecbe092f693b5ae67a3f02aa5f7a2096a312e3491499a6873a3  KERNEL
+24be9b9c0674e5447cf0520ed426636b5c811dba205b741bf2c62f8da9ae7895  KERNEL
 b0b50b938a6269e55ce43ef17340aad6bb05ff0f77d29363a73c87513ba8aef3  ums512-rg-rotate.dtb
 c8c2045c4f43c1283390b090ca8d51c2a5583dca8a875b2f0b6bb917d596ed0b  ums512-rg-rotate.beebono.dtb
 3ddea2bff012ff10be8b971637f9b5db27783200f07985f69d01206b3c81901c  modules/7.1.0-rc1/kernel/crypto/arc4.ko
@@ -301,5 +301,5 @@ acfbc31ac641d04fe4844270afd47863d4901c56240704ab6b1d226ea3756747  modules/7.1.0-
 b9580cbd2d15067c90f08108e25af9d41b5b1a910304846b449bfd8be9c24f12  modules/7.1.0-rc1/kernel/net/openvswitch/vport-gre.ko
 cab378d28816e241175960399a19f275ed1c2c33436928ce48c73aab5eacba0a  modules/7.1.0-rc1/kernel/net/unix/unix_diag.ko
 c6e75323e1ce9d65105ef31a8bb1b3971f4d5253086349f2452fff8444cbd4be  modules/7.1.0-rc1/mali-bifrost/mali_kbase.ko
-676ddf8880cf211076008d1a838f1db2f79b9e32c76228fa950235e1c4f45b75  modules/7.1.0-rc1/modules.builtin
-c2be98b97a9e911d12e1502a8ca2c2964121938ef348d8d84bc4b87d2895eccb  modules/7.1.0-rc1/modules.builtin.modinfo
+45c95967363eec7c2797bbf0bd4ff78846919c992d6c661b768c0ee6b78a5dc7  modules/7.1.0-rc1/modules.builtin
+f333442910ea00553a57eeb9ab12c7cc7dfb5af2f1d9eab228f6cc97986b1b35  modules/7.1.0-rc1/modules.builtin.modinfo
