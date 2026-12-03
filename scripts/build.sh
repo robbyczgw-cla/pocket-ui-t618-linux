@@ -149,7 +149,7 @@ rm -rf "$WORK/mod"; mkdir -p "$OUT/modules"
 cp "$S/arch/arm64/boot/Image" "$OUT/KERNEL"
 cp "$S/arch/arm64/boot/dts/sprd/ums512-rg-rotate.dtb" "$OUT/ums512-rg-rotate.beebono.dtb"
 # the card's tree: beebono's + the overlays in dts/, applied in this order
-OVERLAYS=(rgrotate-joypad-pulls rgrotate-memory rgrotate-touch-irq rgrotate-key-debounce)
+OVERLAYS=(rgrotate-joypad-pulls rgrotate-memory rgrotate-touch-irq rgrotate-key-debounce rgrotate-hall-eic)
 DTBOS=()
 for o in "${OVERLAYS[@]}"; do
   "$S/scripts/dtc/dtc" -q -@ -I dts -O dtb -o "$WORK/$o.dtbo" "$REPO/dts/$o.dtso"

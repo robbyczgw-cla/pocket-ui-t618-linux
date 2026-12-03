@@ -43,6 +43,10 @@ beebono's tree names the Goodix GT911's INT pad (`ap_gpio 144`) only as `irq-gpi
 
 beebono's tree debounces every key for 2 ms. The RG Rotate's switches bounce for up to about 10 ms on release, so a release can come back as a second press (one A press counted twice). `dts/rgrotate-key-debounce.dtso` sets 15 ms for the 16 gamepad keys, volume and power; the swivel keeps its 10 ms. These are the values of Thwonp's commit `d308607fd` in `thwonp/plorpOS` ("Rotate: 15 ms key debounce, so a release no longer bounces into a second press").
 
+## Swivel Sensor Overlay
+
+beebono's tree reads the swivel's hall switch on `ap_gpio 54` (pad `SPI2_DI` in `func4`). The AP GPIO block cannot wake the SoC from deep sleep, so opening the swivel while suspended is only seen after Power woke it. Stock Android has the same pad in `func2`, on the always-on EIC (`eic_async` line 15). `dts/rgrotate-hall-eic.dtso` moves it there and gives the pad an AP-sleep state with its input on and no pull (the sensor drives both levels). The input device, its "Hall Swivel" label and `SW_LID` stay the same; U-Boot still reads `ap_gpio 54` with its own pinmap. The same change as Thwonp's commit `8dd3fac956` in `thwonp/linux-mainline-sprd` ("arm64: dts: sprd: rg-rotate: hall switch on the EIC, so opening wakes from deep sleep", base618 v0.4).
+
 ## The Wi-Fi Backport
 
 Patches `0012`-`0021` change only `drivers/net/wireless/unisoc` and `drivers/net/wireless/sprdwcn`, which build as modules, so `KERNEL` stays beebono's byte for byte. `0012` brings the Wi-Fi driver changes of `thwonp/linux-mainline-sprd` (Linux 7.2) to this 7.1 tree; `0013`-`0021` are pocket-ui's Wi-Fi patches from the RG556 kernel, which uses the same SC2355 driver (TCP ACK filtering, receive through threaded NAPI with GRO, batched transmit without a copy, and more).
