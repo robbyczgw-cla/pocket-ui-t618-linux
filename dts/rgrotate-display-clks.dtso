@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * RG Rotate: two display fixes from beebono's own tree.
+ *
+ * The DSI analog power-down bit (ANALOG_PHY_PD_CFG, DSI_PD_REG) lives at
+ * offset 0x35c of PMU_APB, as in the vendor u-boot. sprd,phy-pwr-syscon
+ * pointed at AP_APB, so every DSI enable cleared bit 3 of an unrelated
+ * register; U-Boot's splash had powered the PHY up, which hid it.
+ *
+ * The DISPC0_DPI mux resets to a source the clock driver does not list
+ * (an orphan at 0 Hz); parent it on TWPLL 153.6 MHz, which divides exactly
+ * to the panel's 38.4 MHz pixel clock, as U-Boot does.
+ *
+ * Same changes as beebono/linux-mainline-sprd 02284a2319 "arm64: dts:
+ * ums512: power the DSI PHY through pmu_apb, not ap_apb" and 99bc6d8c13
+ * "arm64: dts: ums512: parent the DPU's DPI clock on twpll-153m6" by
+ * Noxwell.
+ */
+/dts-v1/;
+/plugin/;
+
+&{/soc/mm/dsi@20400000} {
+	sprd,phy-pwr-syscon = <&pmu_apb_regs 0x35c 0x08>;
+};
+
+&{/soc/mm/dpu@20300000} {
+	assigned-clocks = <&ap_clk 24>;		/* CLK_DISPC0_DPI */
+	assigned-clock-parents = <&pll2 15>;	/* CLK_TWPLL_153M6 */
+};

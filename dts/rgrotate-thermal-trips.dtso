@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * RG Rotate: raise the passive thermal trip of all 11 UMS512 zones from
+ * 70 C (hysteresis 1 C) to stock Android's 85 C control temperature
+ * (hysteresis 2 C). With step_wise, 70 C pinned the little cluster at its
+ * lowest OPP (614 MHz) within seconds of load, nearly 40 C below critical.
+ * Only the temperatures change: every zone keeps its own passive trip and
+ * cooling map, and the critical trips stay at 110 C.
+ *
+ * Same change as "arm64: dts: sprd: ums512: raise the thermal passive trip
+ * to 85 C" by crackerjacques (Armbian build, patch/kernel/archive/
+ * sprd-ums512-7.3/general-sprd-ums512-thermal-raise-passive-trip.patch).
+ */
+/dts-v1/;
+/plugin/;
+
+&{/soc/thermal-zones/cputop0-thermal/trips/trip-point0} {
+	temperature = <85000>;
+	hysteresis = <2000>;
+};
+&{/soc/thermal-zones/ank0-thermal/trips/trip-point0} {
+	temperature = <85000>;
+	hysteresis = <2000>;
+};
+&{/soc/thermal-zones/ank1-thermal/trips/trip-point0} {
+	temperature = <85000>;
+	hysteresis = <2000>;
+};
+&{/soc/thermal-zones/ank2-thermal/trips/trip-point0} {
+	temperature = <85000>;
+	hysteresis = <2000>;
+};
+&{/soc/thermal-zones/prometheus7-thermal/trips/trip-point0} {
+	temperature = <85000>;
+	hysteresis = <2000>;
+};
+&{/soc/thermal-zones/cputop1-thermal/trips/trip-point0} {
+	temperature = <85000>;
+	hysteresis = <2000>;
+};
+&{/soc/thermal-zones/gpu-thermal/trips/trip-point0} {
+	temperature = <85000>;
+	hysteresis = <2000>;
+};
+&{/soc/thermal-zones/ank3-thermal/trips/trip-point0} {
+	temperature = <85000>;
+	hysteresis = <2000>;
+};
+&{/soc/thermal-zones/ank4-thermal/trips/trip-point0} {
+	temperature = <85000>;
+	hysteresis = <2000>;
+};
+&{/soc/thermal-zones/ank5-thermal/trips/trip-point0} {
+	temperature = <85000>;
+	hysteresis = <2000>;
+};
+&{/soc/thermal-zones/prometheus6-thermal/trips/trip-point0} {
+	temperature = <85000>;
+	hysteresis = <2000>;
+};

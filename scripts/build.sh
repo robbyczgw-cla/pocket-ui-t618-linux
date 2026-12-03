@@ -5,7 +5,7 @@
 # Builds the RG Rotate kernel of the pocket-ui OS alpha card from source and compares every
 # result with what the card ships (expected/card.sha256):
 #   KERNEL                      arm64 Image with ROCKNIX's initramfs built in
-#   ums512-rg-rotate.dtb        the card's device tree (beebono's tree + dts/rgrotate-joypad-pulls.dtso + dts/rgrotate-memory.dtso)
+#   ums512-rg-rotate.dtb        the card's device tree (beebono's tree + the overlays in dts/, OVERLAYS below)
 #   modules/7.1.0-rc1/          all in-tree modules and mali_kbase.ko, stripped as ROCKNIX ships them, and erofs.ko
 #                               (configs/erofs.fragment, the one module the card adds to beebono's)
 #
@@ -148,9 +148,14 @@ rm -rf "$OUT/KERNEL" "$OUT/ums512-rg-rotate.dtb" "$OUT/ums512-rg-rotate.beebono.
 rm -rf "$WORK/mod"; mkdir -p "$OUT/modules"
 cp "$S/arch/arm64/boot/Image" "$OUT/KERNEL"
 cp "$S/arch/arm64/boot/dts/sprd/ums512-rg-rotate.dtb" "$OUT/ums512-rg-rotate.beebono.dtb"
-"$S/scripts/dtc/dtc" -q -@ -I dts -O dtb -o "$WORK/rgrotate-joypad-pulls.dtbo" "$REPO/dts/rgrotate-joypad-pulls.dtso"
-"$S/scripts/dtc/dtc" -q -@ -I dts -O dtb -o "$WORK/rgrotate-memory.dtbo" "$REPO/dts/rgrotate-memory.dtso"
-"$S/scripts/dtc/fdtoverlay" -i "$OUT/ums512-rg-rotate.beebono.dtb" -o "$OUT/ums512-rg-rotate.dtb" "$WORK/rgrotate-joypad-pulls.dtbo" "$WORK/rgrotate-memory.dtbo"
+# the card's tree: beebono's + the overlays in dts/, applied in this order
+OVERLAYS=(rgrotate-joypad-pulls rgrotate-memory rgrotate-touch-irq rgrotate-key-debounce rgrotate-hall-eic rgrotate-thermal-trips rgrotate-display-clks)
+DTBOS=()
+for o in "${OVERLAYS[@]}"; do
+  "$S/scripts/dtc/dtc" -q -@ -I dts -O dtb -o "$WORK/$o.dtbo" "$REPO/dts/$o.dtso"
+  DTBOS+=("$WORK/$o.dtbo")
+done
+"$S/scripts/dtc/fdtoverlay" -i "$OUT/ums512-rg-rotate.beebono.dtb" -o "$OUT/ums512-rg-rotate.dtb" "${DTBOS[@]}"
 "${MK[@]}" -C "$S" INSTALL_MOD_PATH="$WORK/mod" DEPMOD=true modules_install > "$WORK/make-install.log" 2>&1
 rm -rf "$WORK/mod/lib/modules/$KREL/build" "$WORK/mod/lib/modules/$KREL/source"
 mkdir -p "$WORK/mod/lib/modules/$KREL/mali-bifrost"

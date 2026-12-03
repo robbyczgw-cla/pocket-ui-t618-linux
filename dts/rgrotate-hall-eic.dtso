@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * RG Rotate: the swivel's hall switch on the always-on EIC, so opening the
+ * swivel can wake the Rotate from deep sleep.
+ *
+ * beebono's tree reads it on ap_gpio 54 (pad SPI2_DI in func4). The AP
+ * GPIO block cannot wake the SoC: an opening while suspended is only seen
+ * after Power woke it. Stock Android has the same pad in func2, on
+ * eic_async line 15. The input device, its label "Hall Swivel" and SW_LID
+ * stay the same. In AP sleep the pad keeps its input on, without a pull
+ * (the sensor drives both levels; U-Boot's sleep pull-up is cleared).
+ * U-Boot still reads ap_gpio 54 for its boot logo with its own pinmap.
+ *
+ * Same change as thwonp/linux-mainline-sprd 8dd3fac956 "arm64: dts: sprd:
+ * rg-rotate: hall switch on the EIC, so opening wakes from deep sleep"
+ * by Thwonp (base618 v0.4).
+ */
+/dts-v1/;
+/plugin/;
+
+&{/soc/bus@32000000/pinctrl@450000} {
+	rgr_hall_slp: rgr-hall-slp {
+		pins = "UMS512_SPI2_DI_MISC";
+		sleep-hardware-state;
+		sprd,sleep-mode = <1>;	/* AP_SLEEP */
+		input-enable;
+		bias-disable;
+	};
+};
+
+&{/soc/bus@32000000/pinctrl@450000/hall-pin-func} {
+	function = "func2";
+};
+
+&{/gpio-keys-system} {
+	pinctrl-0 = <&hall_pin_func &hall_pin_misc &rgr_hall_slp
+		     &volup_pin_func &volup_pin_misc>;
+};
+
+&{/gpio-keys-system/sw-hall} {
+	gpios = <&eic_async 15 1>;	/* GPIO_ACTIVE_LOW */
+};
