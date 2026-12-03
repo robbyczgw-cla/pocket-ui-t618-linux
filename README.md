@@ -4,16 +4,16 @@
 
 pocket-ui OS for the RG Rotate runs on beebono's Linux port for the T618. This repository holds the exact kernel source of our card, the few changes we add on top (a D-pad pull-up fix, and thwonp's newer Wi-Fi driver backported to 7.1 with a few extra patches from our RG556 work), and a script that rebuilds it byte for byte. Thanks to beebono and thwonp.
 
-This repository contains the complete GPL-2.0 source and reproducible build scripts for the Linux kernel on the **pocket-ui OS** pre-alpha card for the **Anbernic RG Rotate** (Unisoc T618 / UMS512). It includes the patch series, kernel configuration, device tree overlay, and a build script that rebuilds the kernel, device tree, and all modules, then verifies each file against the card.
+This repository contains the complete GPL-2.0 source and reproducible build scripts for the Linux kernel on the **pocket-ui OS** pre-alpha card for the **Anbernic RG Rotate** (Unisoc T618 / UMS512). It includes the patch series, kernel configuration, device tree overlays, and a build script that rebuilds the kernel, device tree, and all modules, then verifies each file against the card.
 
-It builds **beebono's ROCKNIX T618 kernel** using the exact setup from beebono's ROCKNIX release `beta-20260818`, with three pocket-ui additions: a device tree overlay that gives every gamepad button pin the pull-up configuration stock Android uses, a device tree overlay that keeps the last DRAM page out of Linux's hands, and four Wi-Fi modules rebuilt with newer Wi-Fi driver code (patches `0012`-`0021`).
+It builds **beebono's ROCKNIX T618 kernel** using the exact setup from beebono's ROCKNIX release `beta-20260818`, with pocket-ui additions: device tree overlays in `dts/` (each described below; the first gives every gamepad button pin the pull-up configuration stock Android uses, the second keeps the last DRAM page out of Linux's hands), and four Wi-Fi modules rebuilt with newer Wi-Fi driver code (patches `0012`-`0021`).
 
 ## What Is on the Card
 
 | File on the card | What it is | Built from |
 | :--- | :--- | :--- |
 | `KERNEL` (FAT partition) | Arm64 `Image`, Linux `7.1.0-rc1`, with ROCKNIX's initramfs built in | `beebono/linux-mainline-sprd` + `patches/series` + `configs/rgrotate_defconfig` |
-| `device_trees/ums512-rg-rotate.dtb` (FAT partition) | RG Rotate device tree | beebono's tree from the same source, plus `dts/rgrotate-joypad-pulls.dtso` and `dts/rgrotate-memory.dtso` |
+| `device_trees/ums512-rg-rotate.dtb` (FAT partition) | RG Rotate device tree | beebono's tree from the same source, plus the overlays in `dts/`, applied in the order `scripts/build.sh` lists them (`OVERLAYS`) |
 | `usr/lib/kernel-overlays/base/lib/modules/7.1.0-rc1/` (in `SYSTEM`) | 298 in-tree modules, `mali-bifrost/mali_kbase.ko` and `kernel/fs/erofs/erofs.ko` | Same tree; `wcn_bsp.ko`, `sc23xx_wlan.ko`, `sc23xx_wlan_sdio.ko`, and `sc23xx_wlan_sipc.ko` with the Wi-Fi patches; `mali_kbase.ko` from `beebono/mali_kbase`; `erofs.ko` with `configs/erofs.fragment` |
 
 `expected/card.sha256` lists the SHA-256 checksum of each shipped file.
@@ -142,7 +142,7 @@ The Wi-Fi regulatory database is not one of them: it comes from upstream `wirele
 
 ## License and Credits
 
-- **Kernel, patches, device tree overlay, and scripts**: licensed under the **GNU General Public License v2.0** (see [LICENSE](LICENSE) and per-file headers). The overlay (`dts/rgrotate-joypad-pulls.dtso`) is dual-licensed `GPL-2.0 OR MIT`.
+- **Kernel, patches, device tree overlays, and scripts**: licensed under the **GNU General Public License v2.0** (see [LICENSE](LICENSE) and per-file headers). The overlay (`dts/rgrotate-joypad-pulls.dtso`) is dual-licensed `GPL-2.0 OR MIT`.
 - **Full attribution**: see [CREDITS.md](CREDITS.md) for every upstream source and a complete per-patch origin table. `scripts/check-origins.py` verifies the table against the patches.
 
 Maintained by Robby Czesany (`robbyczgw-cla`).
