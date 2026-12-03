@@ -47,6 +47,10 @@ beebono's tree debounces every key for 2 ms. The RG Rotate's switches bounce for
 
 beebono's tree reads the swivel's hall switch on `ap_gpio 54` (pad `SPI2_DI` in `func4`). The AP GPIO block cannot wake the SoC from deep sleep, so opening the swivel while suspended is only seen after Power woke it. Stock Android has the same pad in `func2`, on the always-on EIC (`eic_async` line 15). `dts/rgrotate-hall-eic.dtso` moves it there and gives the pad an AP-sleep state with its input on and no pull (the sensor drives both levels). The input device, its "Hall Swivel" label and `SW_LID` stay the same; U-Boot still reads `ap_gpio 54` with its own pinmap. The same change as Thwonp's commit `8dd3fac956` in `thwonp/linux-mainline-sprd` ("arm64: dts: sprd: rg-rotate: hall switch on the EIC, so opening wakes from deep sleep", base618 v0.4).
 
+## Thermal Trip Overlay
+
+beebono's tree throttles all 11 thermal zones from a 70 C passive trip (hysteresis 1 C). With the `step_wise` governor that pins the little cluster at its lowest clock (614 MHz) within seconds of load, while the critical trip sits at 110 C and stock Android controls at 85 C. `dts/rgrotate-thermal-trips.dtso` sets every zone's passive trip to 85 C with 2 C hysteresis; every zone keeps its own trip and cooling map, and the critical trips stay at 110 C. It is the change of crackerjacques' patch "arm64: dts: sprd: ums512: raise the thermal passive trip to 85 C" in Armbian's `sprd-ums512` kernel patches.
+
 ## The Wi-Fi Backport
 
 Patches `0012`-`0021` change only `drivers/net/wireless/unisoc` and `drivers/net/wireless/sprdwcn`, which build as modules, so `KERNEL` stays beebono's byte for byte. `0012` brings the Wi-Fi driver changes of `thwonp/linux-mainline-sprd` (Linux 7.2) to this 7.1 tree; `0013`-`0021` are pocket-ui's Wi-Fi patches from the RG556 kernel, which uses the same SC2355 driver (TCP ACK filtering, receive through threaded NAPI with GRO, batched transmit without a copy, and more).
