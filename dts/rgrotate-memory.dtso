@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * RG Rotate: do not claim the last 4 KiB page of DRAM.
+ *
+ * beebono's tree declares 0xc0000000 of DRAM at 0x80000000; stock Android
+ * declares 0xbffff000, one page less. That last page (0x13ffff000) is not
+ * spare: something else writes it, and handing it to Linux gives
+ * intermittent, page-sized data corruption.
+ *
+ * Same change as thwonp/linux-mainline-sprd a44c9e3b14 "arm64: dts: sprd:
+ * rg-rotate: do not claim the last DRAM page" by crackerjacques.
+ */
+/dts-v1/;
+/plugin/;
+
+&{/memory@80000000} {
+	reg = <0x0 0x80000000 0x0 0xbffff000>;
+};

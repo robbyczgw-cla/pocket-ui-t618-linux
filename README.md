@@ -6,14 +6,14 @@ pocket-ui OS for the RG Rotate runs on beebono's Linux port for the T618. This r
 
 This repository contains the complete GPL-2.0 source and reproducible build scripts for the Linux kernel on the **pocket-ui OS** pre-alpha card for the **Anbernic RG Rotate** (Unisoc T618 / UMS512). It includes the patch series, kernel configuration, device tree overlay, and a build script that rebuilds the kernel, device tree, and all modules, then verifies each file against the card.
 
-It builds **beebono's ROCKNIX T618 kernel** using the exact setup from beebono's ROCKNIX release `beta-20260818`, with two pocket-ui additions: a device tree overlay that gives every gamepad button pin the pull-up configuration stock Android uses and four Wi-Fi modules rebuilt with newer Wi-Fi driver code (patches `0012`-`0021`).
+It builds **beebono's ROCKNIX T618 kernel** using the exact setup from beebono's ROCKNIX release `beta-20260818`, with three pocket-ui additions: a device tree overlay that gives every gamepad button pin the pull-up configuration stock Android uses, a device tree overlay that keeps the last DRAM page out of Linux's hands, and four Wi-Fi modules rebuilt with newer Wi-Fi driver code (patches `0012`-`0021`).
 
 ## What Is on the Card
 
 | File on the card | What it is | Built from |
 | :--- | :--- | :--- |
 | `KERNEL` (FAT partition) | Arm64 `Image`, Linux `7.1.0-rc1`, with ROCKNIX's initramfs built in | `beebono/linux-mainline-sprd` + `patches/series` + `configs/rgrotate_defconfig` |
-| `device_trees/ums512-rg-rotate.dtb` (FAT partition) | RG Rotate device tree | beebono's tree from the same source, plus `dts/rgrotate-joypad-pulls.dtso` |
+| `device_trees/ums512-rg-rotate.dtb` (FAT partition) | RG Rotate device tree | beebono's tree from the same source, plus `dts/rgrotate-joypad-pulls.dtso` and `dts/rgrotate-memory.dtso` |
 | `usr/lib/kernel-overlays/base/lib/modules/7.1.0-rc1/` (in `SYSTEM`) | 298 in-tree modules, `mali-bifrost/mali_kbase.ko` and `kernel/fs/erofs/erofs.ko` | Same tree; `wcn_bsp.ko`, `sc23xx_wlan.ko`, `sc23xx_wlan_sdio.ko`, and `sc23xx_wlan_sipc.ko` with the Wi-Fi patches; `mali_kbase.ko` from `beebono/mali_kbase`; `erofs.ko` with `configs/erofs.fragment` |
 
 `expected/card.sha256` lists the SHA-256 checksum of each shipped file.
@@ -30,6 +30,10 @@ It builds **beebono's ROCKNIX T618 kernel** using the exact setup from beebono's
 ## Gamepad Pull-Up Overlay
 
 Without this overlay, D-pad LEFT, D-pad RIGHT, A, X, and SELECT have no pull-up at all, and START has one only during sleep. On those lines, pressing D-pad LEFT causes D-pad RIGHT to fire for 40 to 70 ms. `dts/rgrotate-joypad-pulls.dtso` gives every gamepad button pin the same configuration stock Android uses: a 20k pull-up, and an input with pull-up during sleep (except D-pad LEFT, which has no sleep pull-up, matching stock). The card's `ums512-rg-rotate.dtb` is beebono's device tree with this overlay applied via `fdtoverlay`; nothing else in the tree changes.
+
+## DRAM Size Overlay
+
+beebono's tree declares `0xc0000000` bytes of DRAM at `0x80000000`; stock Android declares `0xbffff000`, one 4 KiB page less. That last page (`0x13ffff000`) is not spare: something outside Linux writes it, and handing it to the page allocator gives rare, page-sized data corruption (files read or written with a 4 KiB block of zeros). `dts/rgrotate-memory.dtso` sets the memory node to `0xbffff000`, the same change as crackerjacques' commit `a44c9e3b14` in `thwonp/linux-mainline-sprd` ("arm64: dts: sprd: rg-rotate: do not claim the last DRAM page"). The U-Boot in this boot chain passes the memory node to Linux unchanged. On the card, `dmesg` then reports `Memory: .../3145724K` instead of `3145728K`.
 
 ## The Wi-Fi Backport
 
@@ -90,7 +94,7 @@ The script downloads and verifies the kernel tree, `mali_kbase`, and `wireless-r
 ```
 build/out/KERNEL
 build/out/ums512-rg-rotate.dtb            (the card's tree)
-build/out/ums512-rg-rotate.beebono.dtb    (beebono's tree, without the overlay)
+build/out/ums512-rg-rotate.beebono.dtb    (beebono's tree, without the overlays)
 build/out/modules/7.1.0-rc1/...
 build/out/SHA256SUMS
 ```
@@ -104,7 +108,7 @@ Useful options: `--work DIR` (build directory, default `build/work`), `--out DIR
 Verified in a clean `debian:trixie-slim` container using the command above, starting from a fresh checkout of this repository:
 
 - **`KERNEL`**: byte-identical to the card's `KERNEL` (SHA-256 `4d80a6897df2eecbe092f693b5ae67a3f02aa5f7a2096a312e3491499a6873a3`, which is also the `KERNEL` from beebono's release image).
-- **`ums512-rg-rotate.dtb`**: byte-identical to the card's device tree, and the pre-overlay tree (`ums512-rg-rotate.beebono.dtb`) is byte-identical to beebono's.
+- **`ums512-rg-rotate.dtb`**: byte-identical to the card's device tree, and the tree before the overlays (`ums512-rg-rotate.beebono.dtb`) is byte-identical to beebono's.
 - **Modules**: all 299 modules are byte-identical (298 in-tree modules after `strip --strip-debug`, plus `mali_kbase.ko` when built in ROCKNIX's CI directory). Built in another directory, `mali_kbase.ko` differs only in the source paths it embeds.
 - **`modules.builtin`, `modules.builtin.modinfo`**: byte-identical.
 - **Not compared**: `modules.order` (ROCKNIX writes its own in packaging order, including `mali_kbase`) and the `depmod` index files, which ROCKNIX generates when assembling `SYSTEM`.
