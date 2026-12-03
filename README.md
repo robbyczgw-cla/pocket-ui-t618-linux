@@ -6,7 +6,7 @@ pocket-ui OS for the RG Rotate runs on beebono's Linux port for the T618. This r
 
 This repository contains the complete GPL-2.0 source and reproducible build scripts for the Linux kernel on the **pocket-ui OS** pre-alpha card for the **Anbernic RG Rotate** (Unisoc T618 / UMS512). It includes the patch series, kernel configuration, device tree overlays, and a build script that rebuilds the kernel, device tree, and all modules, then verifies each file against the card.
 
-It builds **beebono's ROCKNIX T618 kernel** using the exact setup from beebono's ROCKNIX release `beta-20260818`, with pocket-ui additions: device tree overlays in `dts/` (each described below; the first gives every gamepad button pin the pull-up configuration stock Android uses, the second keeps the last DRAM page out of Linux's hands), and four Wi-Fi modules rebuilt with newer Wi-Fi driver code (patches `0012`-`0021`).
+It builds **beebono's ROCKNIX T618 kernel** using the exact setup from beebono's ROCKNIX release `beta-20260818`, with pocket-ui additions: device tree overlays in `dts/` (each described below; the first gives every gamepad button pin the pull-up configuration stock Android uses, the second keeps the last DRAM page out of Linux's hands), four Wi-Fi modules rebuilt with newer Wi-Fi driver code (patches `0012`-`0021`), and, from patch `0025` on, fixes to drivers built into `KERNEL` plus three configuration changes, so `KERNEL` is no longer beebono's (all below).
 
 ## What Is on the Card
 
@@ -21,8 +21,8 @@ It builds **beebono's ROCKNIX T618 kernel** using the exact setup from beebono's
 ## Base Kernel Version
 
 - **Kernel tree**: [`beebono/linux-mainline-sprd`](https://github.com/beebono/linux-mainline-sprd) commit `464b3e7bf45bb300e190339977abba36c8078e1f` (Linux 7.1.0-rc1 with Unisoc UMS512 support and the RG Rotate device tree). `scripts/build.sh` downloads GitHub's archive of that commit (SHA-256 `a60f023990f9f44c129d770b8c41774c28aa57269ff6f1e60c9ecf8f3f36b2d3`).
-- **Patch series**: 24 patches in `patches/series`: `0001`-`0011` match beebono's ROCKNIX build (8 from ROCKNIX's `linux` package and 3 RG Rotate patches from beebono), `0012`-`0021` are the Wi-Fi backport `0022` is the Bluetooth power-off fix and `0023`-`0024` the audio DSP boot fix (all below). Each carries an `Origin:` trailer; see [CREDITS.md](CREDITS.md).
-- **Configuration**: `configs/rgrotate_defconfig` matches the configuration built into the shipped `KERNEL` (`/proc/config.gz`) byte for byte.
+- **Patch series**: 32 patches in `patches/series`: `0001`-`0011` match beebono's ROCKNIX build (8 from ROCKNIX's `linux` package and 3 RG Rotate patches from beebono), `0012`-`0021` are the Wi-Fi backport, `0022` is the Bluetooth power-off fix, `0023`-`0024` the audio DSP boot fix, `0025`-`0026` the codec's wait for the audio DSP, and `0027`-`0032` the USB DMA, OTG boost and Type-C fixes (all below). Each carries an `Origin:` trailer; see [CREDITS.md](CREDITS.md).
+- **Configuration**: `configs/rgrotate_defconfig` is the configuration built into beebono's `KERNEL` (`/proc/config.gz`) with the changes listed under "Configuration Changes". Every module keeps its configuration and stays byte-identical; everything else is unchanged.
 - **EROFS module**: beebono's configuration has no EROFS, but the handheld's stock Android keeps its vendor partition as EROFS, and the card's first start reads the Wi-Fi and Bluetooth settings files from it. `configs/erofs.fragment` lists the only options added for `erofs.ko`; `scripts/build.sh` builds that one module after everything else, so `KERNEL` and the other modules stay unchanged.
 - **GPU driver**: [`beebono/mali_kbase`](https://github.com/beebono/mali_kbase) commit `3248d9d67ca16376e094bb73a0e1e54b153fc8a7` (Arm Mali Bifrost r54p2), built the same way as ROCKNIX's `mali-bifrost` package.
 - **Release string**: `Linux version 7.1.0-rc1 (@8d05f28f7fef) (aarch64-rocknix-linux-gnu-gcc-15.2.0 (GCC) 15.2.0, GNU ld (GNU Binutils) 2.47.20260726) #1 SMP PREEMPT Tue Aug 18 10:57:15 UTC 2026`
@@ -66,6 +66,35 @@ On beebono's tree nothing tells the Bluetooth firmware that Bluetooth is going d
 ## The Audio DSP Boot Fix
 
 `sprd-audcp-boot.ko` releases the audio subsystem (AUDCP) and registers its power domain right away. The subsystem only powers up on a wake event, so a consumer of the AGCP bus that probes the moment the domain appears (the AGCP DMA controller, on another CPU) can write its clock gates too early, which raises an SError. A busy boot console used to hide the race. Patches `0023` and `0024` are Noxwell's commits `8a03a4c613` and `f707b6e24c` from `beebono/linux-mainline-sprd`, unchanged: the module wakes the subsystem the vendor way (`agdsp_access_enable()`, a built-in export in this kernel), keeps that vote, and waits until the PMU reports it up before registering the domain. Only `sprd-audcp-boot.ko` changes; `KERNEL` and every other module stay the same.
+
+## The Codec Waits for the Audio DSP
+
+The digital half of the SC2730 codec sits in the audio DSP's power domain, which `sprd-audcp-boot.ko` provides once it has booted the DSP. The DSP's firmware is read from the card's system partition, so that module loads only after `/init` has started; the codec driver, built into `KERNEL`, probes seconds before. On beebono's tree it then calls `agdsp_access_enable()`, which spins for about 9 s with the access spinlock held ("wait agdsp power up timeout") before giving up, and only then does the boot go on to `/init`. Patch `0025` defers the codec's probe until the power-domain provider is bound (plain `-EPROBE_DEFER`, so the codec waits however late the module loads) and only then takes the AGDSP vote; `0026` holds the provider by a managed device link instead of a bare bound check. Same approach as crackerjacques' `736addef62` in `crackerjacques/linux-mainline-sprd`; the two patches were written for pocket-ui's kernel 2 (7.2.9) and apply unchanged here.
+
+The audio DSP driver itself stays a module (`CONFIG_SPRD_AUDCP_BOOT=m`). Built in, as in `thwonp/base618`, it would request its firmware before `/init` runs; base618 puts that firmware in an extra initrd, but this card does not ship the Unisoc firmware at all (the first start copies it from the handheld's own storage), and with the firmware loader's user-helper fallback enabled the request would wait 60 s for an answer.
+
+## USB DMA, OTG Boost and Type-C Fixes
+
+All six are unchanged commits from the other RG Rotate kernels:
+
+- `0027` (crackerjacques `e10af23d78`): an aborted USB DMA channel is cleared by the engine, so it runs again (before, a USB network adapter or stick that saw one error or reset stopped moving data for good).
+- `0028` (thwonp `2d9b473564`): a still-busy DMA channel is aborted instead of `BUG()`; before, stopping a stream on a USB DAC panicked the kernel.
+- `0029` (thwonp `27f1712f71`): switching the OTG boost off returns the charger to its defaults; before, the handheld did not charge again after a USB host session until a reboot.
+- `0030` (thwonp `fedeb60b65`): the boost is switched off at shutdown, so a USB device on the port no longer powers the handheld back on.
+- `0031` (crackerjacques `7fb7ca4ed2`): the boost regulator declares its 300 ms start time.
+- `0032` (crackerjacques `e5b6608fd8`): one failed VBUS switch no longer leaves the Type-C port dead until a reboot.
+
+## Configuration Changes
+
+Only options that change code built into `KERNEL`; every module stays byte-identical to beebono's build (same release string, no `MODVERSIONS`).
+
+- `CONFIG_DRIVER_DEFERRED_PROBE_TIMEOUT=60` (beebono: `10`): ROCKNIX loads modules only after `/init` has mounted the system partition, and on a first start (file system checks, resizing, copying firmware) more than 10 s can pass without a driver registering. The timeout then fires, and the devices waiting for the audio DSP's power domain (the AGCP DMA controller, VBC, MCDT) give up for that boot: no sound. pocket-ui's kernel 2 uses the same value.
+- `CONFIG_PSTORE_RAM=y`, `CONFIG_PSTORE_CONSOLE=y` (selecting `CONFIG_REED_SOLOMON`, `_ENC8`, `_DEC8`): the device tree already reserves stock Android's `ramoops` region at `0xfff80000`; with these, the log of a crash survives the reboot in `/sys/fs/pstore`.
+- `CONFIG_FW_LOADER_USER_HELPER_FALLBACK` off: a missing firmware file fails at once instead of waiting 60 s for a user-space helper. ROCKNIX loads all firmware directly from `/run/kernel-overlays/firmware` and never used the fallback.
+- `CONFIG_SUSPEND_SKIP_SYNC` off: file systems are synced before a system suspend.
+- `CONFIG_CPU_IDLE_GOV_TEO=y` with `MENU` and `LADDER` off: the timer-events-oriented idle governor, as in `thwonp/base618` and plorpOS.
+- `CONFIG_REGULATOR_DEBUG` and `CONFIG_DEBUG_DEVRES` off: no debug build of the regulator core and device-resource tracking.
+- `CONFIG_USB_DEFAULT_PERSIST=y`: USB devices (DAC, gamepad) keep their state across a system suspend.
 
 ## Building from Source
 
