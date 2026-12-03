@@ -4,7 +4,7 @@ Date: Tue, 1 Dec 2026 19:58:44 +0100
 Subject: [PATCH] ASoC: sprd-codec: hold the audio DSP by a managed device
  link, not a bare bound check
 
-Sol review: device_is_bound() on the provider (its lock only tried)
+Review: device_is_bound() on the provider (its lock only tried)
 could pass while sprd-audcp-boot is being unbound. Once the provider
 is bound, add a managed link codec -> provider (AUTOREMOVE_CONSUMER): an
 unbind of the provider then unbinds the codec first. Ready only when the
