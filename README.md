@@ -51,6 +51,10 @@ beebono's tree reads the swivel's hall switch on `ap_gpio 54` (pad `SPI2_DI` in 
 
 beebono's tree throttles all 11 thermal zones from a 70 C passive trip (hysteresis 1 C). With the `step_wise` governor that pins the little cluster at its lowest clock (614 MHz) within seconds of load, while the critical trip sits at 110 C and stock Android controls at 85 C. `dts/rgrotate-thermal-trips.dtso` sets every zone's passive trip to 85 C with 2 C hysteresis; every zone keeps its own trip and cooling map, and the critical trips stay at 110 C. It is the change of crackerjacques' patch "arm64: dts: sprd: ums512: raise the thermal passive trip to 85 C" in Armbian's `sprd-ums512` kernel patches.
 
+## Display Overlay
+
+Two fixes from beebono's own later tree. The DSI analog power-down bit (`ANALOG_PHY_PD_CFG`, `DSI_PD_REG`) lives at offset `0x35c` of `PMU_APB`; beebono's 7.1 tree points `sprd,phy-pwr-syscon` at `AP_APB`, so every DSI enable cleared bit 3 of an unrelated register (U-Boot's splash had already powered the PHY up, which hid it). And the DPU's `DISPC0_DPI` clock mux resets to a source the clock driver does not list; `dts/rgrotate-display-clks.dtso` parents it on `TWPLL 153.6 MHz`, which divides exactly to the panel's 38.4 MHz pixel clock, as U-Boot does. These are Noxwell's commits `02284a2319` and `99bc6d8c13` in `beebono/linux-mainline-sprd`.
+
 ## The Wi-Fi Backport
 
 Patches `0012`-`0021` change only `drivers/net/wireless/unisoc` and `drivers/net/wireless/sprdwcn`, which build as modules, so `KERNEL` stays beebono's byte for byte. `0012` brings the Wi-Fi driver changes of `thwonp/linux-mainline-sprd` (Linux 7.2) to this 7.1 tree; `0013`-`0021` are pocket-ui's Wi-Fi patches from the RG556 kernel, which uses the same SC2355 driver (TCP ACK filtering, receive through threaded NAPI with GRO, batched transmit without a copy, and more).
