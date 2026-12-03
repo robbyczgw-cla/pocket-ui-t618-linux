@@ -58,5 +58,7 @@ All 21 patches in `patches/series` apply in order with `patch -p1` on top of `be
 | `0020` | wifi: sc23xx: sdio: run the data TX thread at nice -20 like the vendor | **ours** | pocket-ui RG556 Wi-Fi set C | Robby Czesany | GPL-2.0 |
 | `0021` | wifi: sc23xx: sdio: send data frames in batches without a copy | **ours** | pocket-ui RG556 Wi-Fi set C | Robby Czesany | GPL-2.0 |
 | `0022` | Bluetooth: btsprdsdio: stop the firmware's BT side on power-off | **ported** | thwonp/linux-mainline-sprd @ e718956edd4befd7cc71a5aed518eeef74066e73 (branch `rotate-fixes`, unchanged) | thwonp | GPL-2.0 |
+| `0023` | soc: sprd: audcp-boot: wait for the subsystem to power up before exposing it | **ported** | beebono/linux-mainline-sprd @ 8a03a4c613c95cf7cb045247b5759187309c1dd9 (branch `emmc-cfw`, unchanged) | Noxwell (beebono) | GPL-2.0 |
+| `0024` | soc: sprd: audcp-boot: wake the subsystem before exposing it | **ported** | beebono/linux-mainline-sprd @ f707b6e24ccdab6c481a287542687b42e2e91c84 (branch `emmc-cfw`, unchanged) | Noxwell (beebono) | GPL-2.0 |
 
 Paths in the Source / Reference column are relative to `projects/ROCKNIX/` in `beebono/distribution`. Patch `0006` touches the Qualcomm `drm/msm` driver, which this configuration does not build; it is kept here because beebono's build applies it.

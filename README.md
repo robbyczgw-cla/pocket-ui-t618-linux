@@ -14,14 +14,14 @@ It builds **beebono's ROCKNIX T618 kernel** using the exact setup from beebono's
 | :--- | :--- | :--- |
 | `KERNEL` (FAT partition) | Arm64 `Image`, Linux `7.1.0-rc1`, with ROCKNIX's initramfs built in | `beebono/linux-mainline-sprd` + `patches/series` + `configs/rgrotate_defconfig` |
 | `device_trees/ums512-rg-rotate.dtb` (FAT partition) | RG Rotate device tree | beebono's tree from the same source, plus `dts/rgrotate-joypad-pulls.dtso` and `dts/rgrotate-memory.dtso` |
-| `usr/lib/kernel-overlays/base/lib/modules/7.1.0-rc1/` (in `SYSTEM`) | 298 in-tree modules, `mali-bifrost/mali_kbase.ko` and `kernel/fs/erofs/erofs.ko` | Same tree; `wcn_bsp.ko`, `sc23xx_wlan.ko`, `sc23xx_wlan_sdio.ko`, and `sc23xx_wlan_sipc.ko` with the Wi-Fi patches; `btsprdsdio.ko` with patch `0022`; `mali_kbase.ko` from `beebono/mali_kbase`; `erofs.ko` with `configs/erofs.fragment` |
+| `usr/lib/kernel-overlays/base/lib/modules/7.1.0-rc1/` (in `SYSTEM`) | 298 in-tree modules, `mali-bifrost/mali_kbase.ko` and `kernel/fs/erofs/erofs.ko` | Same tree; `wcn_bsp.ko`, `sc23xx_wlan.ko`, `sc23xx_wlan_sdio.ko`, and `sc23xx_wlan_sipc.ko` with the Wi-Fi patches; `btsprdsdio.ko` with patch `0022`; `sprd-audcp-boot.ko` with patches `0023`-`0024`; `mali_kbase.ko` from `beebono/mali_kbase`; `erofs.ko` with `configs/erofs.fragment` |
 
 `expected/card.sha256` lists the SHA-256 checksum of each shipped file.
 
 ## Base Kernel Version
 
 - **Kernel tree**: [`beebono/linux-mainline-sprd`](https://github.com/beebono/linux-mainline-sprd) commit `464b3e7bf45bb300e190339977abba36c8078e1f` (Linux 7.1.0-rc1 with Unisoc UMS512 support and the RG Rotate device tree). `scripts/build.sh` downloads GitHub's archive of that commit (SHA-256 `a60f023990f9f44c129d770b8c41774c28aa57269ff6f1e60c9ecf8f3f36b2d3`).
-- **Patch series**: 22 patches in `patches/series`: `0001`-`0011` match beebono's ROCKNIX build (8 from ROCKNIX's `linux` package and 3 RG Rotate patches from beebono), `0012`-`0021` are the Wi-Fi backport and `0022` is the Bluetooth power-off fix (both below). Each carries an `Origin:` trailer; see [CREDITS.md](CREDITS.md).
+- **Patch series**: 24 patches in `patches/series`: `0001`-`0011` match beebono's ROCKNIX build (8 from ROCKNIX's `linux` package and 3 RG Rotate patches from beebono), `0012`-`0021` are the Wi-Fi backport `0022` is the Bluetooth power-off fix and `0023`-`0024` the audio DSP boot fix (all below). Each carries an `Origin:` trailer; see [CREDITS.md](CREDITS.md).
 - **Configuration**: `configs/rgrotate_defconfig` matches the configuration built into the shipped `KERNEL` (`/proc/config.gz`) byte for byte.
 - **EROFS module**: beebono's configuration has no EROFS, but the handheld's stock Android keeps its vendor partition as EROFS, and the card's first start reads the Wi-Fi and Bluetooth settings files from it. `configs/erofs.fragment` lists the only options added for `erofs.ko`; `scripts/build.sh` builds that one module after everything else, so `KERNEL` and the other modules stay unchanged.
 - **GPU driver**: [`beebono/mali_kbase`](https://github.com/beebono/mali_kbase) commit `3248d9d67ca16376e094bb73a0e1e54b153fc8a7` (Arm Mali Bifrost r54p2), built the same way as ROCKNIX's `mali-bifrost` package.
@@ -42,6 +42,10 @@ Patches `0012`-`0021` change only `drivers/net/wireless/unisoc` and `drivers/net
 ## The Bluetooth Power-Off Fix
 
 On beebono's tree nothing tells the Bluetooth firmware that Bluetooth is going down, so every power-off waits out a 30 s timeout while holding the WCN power lock (Wi-Fi start/stop waits too), and the Bluetooth RAM stays powered. Patch `0022` is thwonp's commit `e718956edd` from `thwonp/linux-mainline-sprd` (`rotate-fixes`), unchanged: it sends the firmware's own "Bluetooth off" command on shutdown and reruns the setup on every power-on (`HCI_QUIRK_NON_PERSISTENT_SETUP`). It changes only `drivers/bluetooth/btsprd_hci.c`, built into `btsprdsdio.ko`; `KERNEL` and every other module stay the same.
+
+## The Audio DSP Boot Fix
+
+`sprd-audcp-boot.ko` releases the audio subsystem (AUDCP) and registers its power domain right away. The subsystem only powers up on a wake event, so a consumer of the AGCP bus that probes the moment the domain appears (the AGCP DMA controller, on another CPU) can write its clock gates too early, which raises an SError. A busy boot console used to hide the race. Patches `0023` and `0024` are Noxwell's commits `8a03a4c613` and `f707b6e24c` from `beebono/linux-mainline-sprd`, unchanged: the module wakes the subsystem the vendor way (`agdsp_access_enable()`, a built-in export in this kernel), keeps that vote, and waits until the PMU reports it up before registering the domain. Only `sprd-audcp-boot.ko` changes; `KERNEL` and every other module stay the same.
 
 ## Building from Source
 

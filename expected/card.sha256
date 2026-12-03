@@ -89,7 +89,7 @@ e052135c6c4444f34f38265f254af97551118079cf99f15ddd9029ab60faa0f1  modules/7.1.0-
 056123f2d147cc01c2533255c8c7090c8a2ddf78a167dee61bdf4aaa44606e68  modules/7.1.0-rc1/kernel/drivers/remoteproc/sprd_pmsys.ko
 f28737e7351c2dc92b5403767de36afe81d897c0b4c85455cf427c891b6a3980  modules/7.1.0-rc1/kernel/drivers/remoteproc/sprd_wcn.ko
 8462805d5e6999d528dfda60f8a01fff8ff5a27fcc540f0b81a76e5abfdc07fc  modules/7.1.0-rc1/kernel/drivers/soc/sprd/sprd-agdsp.ko
-fc72853eae3373a0665c153e353fc32c9fdb7cdc052db75a88dcff6b1b1c881e  modules/7.1.0-rc1/kernel/drivers/soc/sprd/sprd-audcp-boot.ko
+90b9ae7d2796e0b02fa0a1fe142dc69fbc4f4bc27e36e5d1e47c649f088621e4  modules/7.1.0-rc1/kernel/drivers/soc/sprd/sprd-audcp-boot.ko
 a4269dcd3d5319199010fe94e1be32722b78edff3a3d4d7a6b1fa4ab5445a40a  modules/7.1.0-rc1/kernel/drivers/staging/rtl8723bs/r8723bs.ko
 8ab49b32f8664e18cb7381de945f39f75bd0fc0fc08a11994d5beae4a519a9d4  modules/7.1.0-rc1/kernel/drivers/usb/serial/ch341.ko
 d7a03ce84d0de0ab170a8ab63cbda2ddb8fdd76247dc8fbc68ebc581b5a7823b  modules/7.1.0-rc1/kernel/drivers/usb/serial/cp210x.ko

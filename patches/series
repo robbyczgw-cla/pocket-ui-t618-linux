@@ -22,3 +22,6 @@
 0021-wifi-sc23xx-sdio-send-data-frames-in-batches-without.patch
 # Bluetooth
 0022-Bluetooth-btsprdsdio-stop-the-firmware-s-BT-side-on-power-off.patch
+# Audio DSP boot
+0023-soc-sprd-audcp-boot-wait-for-the-subsystem-to-power-up.patch
+0024-soc-sprd-audcp-boot-wake-the-subsystem-before-exposing-it.patch

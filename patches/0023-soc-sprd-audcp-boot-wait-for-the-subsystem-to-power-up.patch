@@ -1,0 +1,91 @@
+From 8a03a4c613c95cf7cb045247b5759187309c1dd9 Mon Sep 17 00:00:00 2001
+From: Noxwell <beebono@yahoo.com>
+Date: Sat, 24 Oct 2026 23:25:57 -0500
+Subject: [PATCH] soc: sprd: audcp-boot: wait for the subsystem to power up
+ before exposing it
+
+audcp_boot_start() only flips the PMU bits and returns; the AUDCP
+subsystem powers up on its own time. The genpd provider was added right
+after, and the AGCP DMA controller's deferred probe then ran at once on
+another CPU and wrote its clock gates in AGCP address space, which
+raises an SError while the domain is still coming up. A verbose console
+used to hide this: the printk delays were enough. With quiet
+(loglevel=0) the race was lost on every boot.
+
+Poll the PMU's sys, core and sleep status fields for zero, up to 200 ms,
+before enabling AP access and registering the domain, and fall back to a
+short delay with a warning should they never read as up.
+
+Origin: ported (beebono/linux-mainline-sprd @ 8a03a4c613c95cf7cb045247b5759187309c1dd9, branch emmc-cfw, applied unchanged to beebono's 7.1.0-rc1 tree 464b3e7)
+---
+ drivers/soc/sprd/sprd-audcp-boot.c | 43 ++++++++++++++++++++++++++++++
+ 1 file changed, 43 insertions(+)
+
+diff --git a/drivers/soc/sprd/sprd-audcp-boot.c b/drivers/soc/sprd/sprd-audcp-boot.c
+index 19037c078021..b38741d22695 100644
+--- a/drivers/soc/sprd/sprd-audcp-boot.c
++++ b/drivers/soc/sprd/sprd-audcp-boot.c
+@@ -3,6 +3,7 @@
+  * Spreadtrum/Unisoc audio-DSP (AGDSP / AUDCP) boot driver.
+  */
+ 
++#include <linux/delay.h>
+ #include <linux/firmware.h>
+ #include <linux/io.h>
+ #include <linux/mfd/syscon.h>
+@@ -116,6 +117,45 @@ static void audcp_boot_start(struct audcp_boot *b)
+ 	audcp_set(b, CTRL_SYS_RESET, false);
+ }
+ 
++/*
++ * audcp_boot_start() only flips the PMU bits; the subsystem then powers
++ * up on its own time. Touching anything in AGCP address space before it
++ * has (the clock gates, from a consumer's probe on another CPU) raises an
++ * SError. Wait for the PMU to report the system and core out of shutdown
++ * and not in sleep: the state fields read 0 once a domain is fully up.
++ */
++static int audcp_boot_wait_up(struct audcp_boot *b)
++{
++	static const enum audcp_ctrl stat[] = {
++		CTRL_SYS_STATUS, CTRL_CORE_STATUS, CTRL_SLEEP_STATUS,
++	};
++	unsigned long timeout = jiffies + msecs_to_jiffies(200);
++	u32 v[ARRAY_SIZE(stat)] = { 0 };
++	int i;
++
++	for (;;) {
++		bool up = true;
++
++		for (i = 0; i < ARRAY_SIZE(stat); i++) {
++			if (!b->map[stat[i]])
++				continue;
++			if (regmap_read(b->map[stat[i]], b->reg[stat[i]], &v[i]))
++				continue;
++			if (v[i] & b->mask[stat[i]])
++				up = false;
++		}
++		if (up)
++			return 0;
++		if (time_after(jiffies, timeout)) {
++			dev_warn(b->dev,
++				 "AUDCP not reporting up (sys %#x core %#x sleep %#x), going on anyway\n",
++				 v[0], v[1], v[2]);
++			return -ETIMEDOUT;
++		}
++		usleep_range(100, 200);
++	}
++}
++
+ static int audcp_boot_load_firmware(struct audcp_boot *b)
+ {
+ 	const struct firmware *fw;
+@@ -234,6 +274,9 @@ static int audcp_boot_probe(struct platform_device *pdev)
+ 	 * sprd_audcp_boot driver.
+ 	 */
+ 	audcp_boot_start(b);
++	/* Consumers probe the moment the domain appears below: be up first. */
++	if (audcp_boot_wait_up(b))
++		msleep(20);
+ 
+ 	/*
+ 	 * Everything in AGCP address space (audcpahb/audcpapb clock gates,
