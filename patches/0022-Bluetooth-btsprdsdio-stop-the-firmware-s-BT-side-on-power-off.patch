@@ -1,0 +1,72 @@
+From e718956edd4befd7cc71a5aed518eeef74066e73 Mon Sep 17 00:00:00 2001
+From: thwonp <asiracuse@empireai.edu>
+Date: Sat, 17 Oct 2026 13:23:13 -0400
+Subject: [PATCH] Bluetooth: btsprdsdio: stop the firmware's BT side on
+ power-off
+
+Nothing told the firmware that Bluetooth was going down, so stop_marlin()'s
+memory power-down waited out its 30 s timeout for the BT_CLOSE interrupt,
+holding the WCN power lock: a power-on right after a power-off hung for that
+long, and the BT RAM stayed powered. Send 0xfca1 {0, 9, 0} (the enable
+command with 0) from shutdown(); the firmware ends its BT thread and raises
+BT_CLOSE at once.
+
+The BT side is then reloaded on every power-on, so the pskey init has to run
+each time: set HCI_QUIRK_NON_PERSISTENT_SETUP.
+
+Origin: ported (thwonp/linux-mainline-sprd @ e718956edd4befd7cc71a5aed518eeef74066e73, branch rotate-fixes, applied unchanged to beebono's 7.1.0-rc1 tree 464b3e7, where drivers/bluetooth/btsprd_hci.c is the same blob 2a4cdf6dad00; upstream carries no Signed-off-by)
+---
+ drivers/bluetooth/btsprd_hci.c | 28 ++++++++++++++++++++++++++++
+ 1 file changed, 28 insertions(+)
+
+diff --git a/drivers/bluetooth/btsprd_hci.c b/drivers/bluetooth/btsprd_hci.c
+index 2a4cdf6dad00..68a7f74141f3 100644
+--- a/drivers/bluetooth/btsprd_hci.c
++++ b/drivers/bluetooth/btsprd_hci.c
+@@ -276,6 +276,29 @@ static int btsprdsdio_set_bdaddr(struct hci_dev *hdev, const bdaddr_t *bdaddr)
+ 	return PTR_ERR(skb);
+ }
+ 
++/*
++ * {0, 9, 0} is the 0xfca1 enable with 0: the firmware ends its BT thread and
++ * raises BT_CLOSE, which stop_marlin()'s memory power-down waits for. Nothing
++ * asked for it before, so every power-off waited out a 30 s timeout holding
++ * the WCN power lock (a power-on right after it hung that long) and left the
++ * BT RAM powered.
++ */
++static int btsprdsdio_shutdown(struct hci_dev *hdev)
++{
++	const u8 disable_cmd[] = { 0, 9, 0 };
++	struct sk_buff *skb;
++
++	skb = __hci_cmd_sync(hdev, 0xfca1, sizeof(disable_cmd), disable_cmd,
++			     HCI_INIT_TIMEOUT);
++	if (IS_ERR(skb)) {
++		bt_dev_err(hdev, "disable failed (%ld)", PTR_ERR(skb));
++		return PTR_ERR(skb);
++	}
++	kfree_skb(skb);
++
++	return 0;
++}
++
+ static struct mchn_ops_t bt_rx_ops = {
+ 	.channel = BT_RX_CHANNEL,
+ 	.hif_type = HW_TYPE_SDIO,
+@@ -443,11 +466,16 @@ static int btsprdsdio_probe(struct platform_device *pdev)
+ 	hdev->close = btsprdsdio_close;
+ 	hdev->send = btsprdsdio_send;
+ 	hdev->set_bdaddr = btsprdsdio_set_bdaddr;
++	hdev->shutdown = btsprdsdio_shutdown;
+ 
+ 	/* We stamp a valid public_addr below; this quirk makes the core call
+ 	 * set_bdaddr() (running the pskey init) and mark hci0 configured.
+ 	 */
+ 	hci_set_quirk(hdev, HCI_QUIRK_INVALID_BDADDR);
++	/* shutdown() unloads the firmware's BT side, so every power-on needs
++	 * the pskey init again, not only the first.
++	 */
++	hci_set_quirk(hdev, HCI_QUIRK_NON_PERSISTENT_SETUP);
+ 
+ 	ret = btsprdsdio_setup_bdaddr(hdev, &pdev->dev);
+ 	if (ret)

@@ -20,3 +20,5 @@
 0019-wifi-sc23xx-reorder-do-not-push-the-hole-timeout-out.patch
 0020-wifi-sc23xx-sdio-run-the-data-TX-thread-at-nice-20-l.patch
 0021-wifi-sc23xx-sdio-send-data-frames-in-batches-without.patch
+# Bluetooth
+0022-Bluetooth-btsprdsdio-stop-the-firmware-s-BT-side-on-power-off.patch

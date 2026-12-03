@@ -57,5 +57,6 @@ All 21 patches in `patches/series` apply in order with `patch -p1` on top of `be
 | `0019` | wifi: sc23xx: reorder: do not push the hole timeout out on every frame | **ours** | pocket-ui RG556 Wi-Fi set C | Robby Czesany | GPL-2.0 |
 | `0020` | wifi: sc23xx: sdio: run the data TX thread at nice -20 like the vendor | **ours** | pocket-ui RG556 Wi-Fi set C | Robby Czesany | GPL-2.0 |
 | `0021` | wifi: sc23xx: sdio: send data frames in batches without a copy | **ours** | pocket-ui RG556 Wi-Fi set C | Robby Czesany | GPL-2.0 |
+| `0022` | Bluetooth: btsprdsdio: stop the firmware's BT side on power-off | **ported** | thwonp/linux-mainline-sprd @ e718956edd4befd7cc71a5aed518eeef74066e73 (branch `rotate-fixes`, unchanged) | thwonp | GPL-2.0 |
 
 Paths in the Source / Reference column are relative to `projects/ROCKNIX/` in `beebono/distribution`. Patch `0006` touches the Qualcomm `drm/msm` driver, which this configuration does not build; it is kept here because beebono's build applies it.

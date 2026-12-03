@@ -9,7 +9,7 @@ a072595778864e277895a84c6b0c40e3054491039122356967eeb39d3e578dbe  modules/7.1.0-
 a50b508e8b72f32d034a6dd734c72090f77673acddb522b1531672be39f6c91b  modules/7.1.0-rc1/kernel/drivers/bluetooth/btmrvl.ko
 a8c3612fbd278f70870249a746180b08621bdc079771165cb26cc14cf9f27f35  modules/7.1.0-rc1/kernel/drivers/bluetooth/btmrvl_sdio.ko
 06fa9e10958423f01d5914f72e3fb660eafb1eb5718576e606341abba74e497b  modules/7.1.0-rc1/kernel/drivers/bluetooth/btrtl.ko
-b16387fb07f8b4e27703ce245f86c40df0662e29dcb4d71b1b9c5cb046cdfa59  modules/7.1.0-rc1/kernel/drivers/bluetooth/btsprdsdio.ko
+5059b738ae5f15b4b02c8e3b30d047264b34241c084ca69205aeb7cb895d43c2  modules/7.1.0-rc1/kernel/drivers/bluetooth/btsprdsdio.ko
 1c68bff23c6145e4b3ba78796a40bef45db990a8564b15523ce40a2237866fbe  modules/7.1.0-rc1/kernel/drivers/bluetooth/btusb.ko
 af8a63f96b5f5700de8076fd9bc07ca72da92a576e143db010c74526592ec44e  modules/7.1.0-rc1/kernel/drivers/bluetooth/hci_uart.ko
 697ccfd1900e44546fcc403e95cd355ad159c69f95a413c6208ecfb07e5ef813  modules/7.1.0-rc1/kernel/drivers/bluetooth/hci_vhci.ko
